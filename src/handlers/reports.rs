@@ -516,8 +516,8 @@ async fn chain_agent_links(state: &AppState, report: &Report) -> Result<Vec<(u64
 fn report_nav(report_id: u64, agents: &[(u64, String)], page: ReportPage) -> ReportNav {
     let base = format!("/reports/{report_id}");
     let mut pages: Vec<(ReportPage, NavLink)> = vec![
-        (ReportPage::Summary,    NavLink { href: format!("{base}/summary"),  label: "Summary".into() }),
-        (ReportPage::AgentIndex, NavLink { href: format!("{base}/agents"),   label: "Agent index".into() }),
+        (ReportPage::Summary,    NavLink { href: format!("{base}/summary"),  label: "Overall Summary".into() }),
+        (ReportPage::AgentIndex, NavLink { href: format!("{base}/agents"),   label: "Agent-Review Index".into() }),
     ];
     for (id, name) in agents {
         pages.push((ReportPage::Agent(*id), NavLink { href: format!("{base}/agents/{id}"), label: name.clone() }));
@@ -589,7 +589,7 @@ fn build_report_workbook(
     // Overall summary: criteria × reports
     let chain = report.report_chain();
     let summary = workbook.add_worksheet();
-    summary.set_name("Summary").map_err(xlsx_err)?;
+    summary.set_name("Overall Summary").map_err(xlsx_err)?;
     write_string(summary, 0, 0, "Criterion")?;
     for (col, item) in chain.iter().enumerate() {
         write_string(summary, 0, col as u16 + 1, item.label())?;
@@ -614,7 +614,7 @@ fn build_report_workbook(
     }
 
     let agent_index = workbook.add_worksheet();
-    agent_index.set_name("Agent Index").map_err(xlsx_err)?;
+    agent_index.set_name("Agent-Review Index").map_err(xlsx_err)?;
     write_string(agent_index, 0, 0, "Agent")?;
     for (col, item) in chain.iter().enumerate() {
         write_string(agent_index, 0, col as u16 + 1, item.label())?;
@@ -630,7 +630,7 @@ fn build_report_workbook(
 
     // One sheet per agent with reviews anywhere in the report, i.e. in this
     // report or any previous report shown on the Summary and Agent Index.
-    let mut used_names: HashSet<String> = ["Summary", "Agent Index"]
+    let mut used_names: HashSet<String> = ["Overall Summary", "Agent-Review Index"]
         .iter().map(|s| s.to_lowercase()).collect();
     for agent in &agents {
         let sheet_name = unique_sheet_name(agent, &mut used_names);
