@@ -1,0 +1,9 @@
+<div class="report-nav">
+  <a href="/reports/{{ report_id }}/export" class="btn btn-primary" download>Export to Excel</a>
+  {% if let Some(prev) = nav.prev %}
+  <a href="{{ prev.href }}" class="btn btn-secondary" rel="prev">← {{ prev.label }}</a>
+  {% endif %}
+  {% if let Some(next) = nav.next %}
+  <a href="{{ next.href }}" class="btn btn-secondary" rel="next">{{ next.label }} →</a>
+  {% endif %}
+</div>

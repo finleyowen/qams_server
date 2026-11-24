@@ -15,6 +15,28 @@ use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet};
 
 // ── Shared presentation types ─────────────────────────────────────────────────
 
+/// A link to a neighbouring page in a report's page sequence.
+pub struct NavLink {
+    pub href:  String,
+    pub label: String,
+}
+
+/// Previous/next links for a report page. Pages run in the same order as the
+/// Excel export's sheets: overview, summary, agent index, then each agent.
+pub struct ReportNav {
+    pub prev: Option<NavLink>,
+    pub next: Option<NavLink>,
+}
+
+/// Which page of a report is being shown, for building its `ReportNav`.
+#[derive(PartialEq)]
+enum ReportPage {
+    Overview,
+    Summary,
+    AgentIndex,
+    Agent(u64),
+}
+
 /// A column header in a cross-report table (summary or agent index).
 pub struct ColLabel {
     pub label:      String,
@@ -55,6 +77,13 @@ pub struct AgentIndexRow {
     pub agent_id:   u64,
     pub agent_name: String,
     pub cells:      Vec<TableCell>,
+}
+
+/// A report's span of review columns in the individual agent view.
+pub struct ReportGroup {
+    pub label:      String,
+    pub span:       usize,
+    pub is_current: bool,
 }
 
 /// A column header in the individual agent view.
@@ -114,6 +143,7 @@ struct ShowTemplate {
     review_count:         usize,
     accumulation_display: String,
     agent_links:          Vec<(u64, String)>,
+    nav:                  ReportNav,
 }
 
 #[derive(Template)]
@@ -124,6 +154,7 @@ struct SummaryTemplate {
     column_labels: Vec<ColLabel>,
     rows:          Vec<SummaryRow>,
     grades:         Vec<GradeRow>,
+    nav:                  ReportNav,
 }
 
 #[derive(Template)]
@@ -134,6 +165,7 @@ struct AgentIndexTemplate {
     column_labels: Vec<ColLabel>,
     rows:          Vec<AgentIndexRow>,
     grades:         Vec<GradeRow>,
+    nav:                  ReportNav,
 }
 
 #[derive(Template)]
@@ -142,9 +174,11 @@ struct AgentPageTemplate {
     report_id:      u64,
     report_label:   String,
     agent_name:     String,
+    report_groups:  Vec<ReportGroup>,
     review_headers: Vec<ReviewHeader>,
     criterion_rows: Vec<AgentCriterionRow>,
     grades:         Vec<GradeRow>,
+    nav:                  ReportNav,
 }
 
 fn render<T: Template>(t: T) -> Result<impl IntoResponse> {
@@ -192,17 +226,9 @@ pub async fn show(
         None    => "All available".to_string(),
     };
 
-    // Collect unique agent ids from reviews then resolve names.
-    let agent_names = build_agent_name_map(&state, row.scorecard_id).await?;
-    let mut seen_agents: Vec<(u64, String)> = Vec::new();
-    for r in &review_rows {
-        if !seen_agents.iter().any(|(id, _)| *id == r.agent_id) {
-            let name = agent_names.get(&r.agent_id)
-                .cloned()
-                .unwrap_or_else(|| format!("Agent {}", r.agent_id));
-            seen_agents.push((r.agent_id, name));
-        }
-    }
+    let (report, _scorecard) = load_report_with_history(&state, id).await?;
+    let seen_agents = chain_agent_links(&state, &report).await?;
+    let nav = report_nav(id, &seen_agents, ReportPage::Overview);
 
     render(ShowTemplate {
         report_id:            id,
@@ -214,6 +240,7 @@ pub async fn show(
         review_count:         review_rows.len(),
         accumulation_display,
         agent_links:          seen_agents,
+        nav,
     })
 }
 
@@ -223,6 +250,7 @@ pub async fn summary(
 ) -> Result<impl IntoResponse> {
     let (report, scorecard) = load_report_with_history(&state, id).await?;
     let grades = report_grades(&state, id).await?;
+    let nav = report_nav(id, &chain_agent_links(&state, &report).await?, ReportPage::Summary);
     let chain = report.report_chain();
 
     let column_labels: Vec<ColLabel> = chain.iter().map(|r| ColLabel {
@@ -246,6 +274,7 @@ pub async fn summary(
         column_labels,
         rows,
         grades,
+        nav,
     })
 }
 
@@ -255,6 +284,7 @@ pub async fn agent_index(
 ) -> Result<impl IntoResponse> {
     let (report, _scorecard) = load_report_with_history(&state, id).await?;
     let grades = report_grades(&state, id).await?;
+    let nav = report_nav(id, &chain_agent_links(&state, &report).await?, ReportPage::AgentIndex);
     let chain = report.report_chain();
 
     let column_labels: Vec<ColLabel> = chain.iter().map(|r| ColLabel {
@@ -298,6 +328,7 @@ pub async fn agent_index(
         column_labels,
         rows,
         grades,
+        nav,
     })
 }
 
@@ -307,11 +338,28 @@ pub async fn agent_page(
 ) -> Result<impl IntoResponse> {
     let (report, scorecard) = load_report_with_history(&state, id).await?;
     let grades = report_grades(&state, id).await?;
+    let nav = report_nav(id, &chain_agent_links(&state, &report).await?, ReportPage::Agent(agent_id));
     let agent = db::get_agent(&state.db, agent_id).await?;
     let agent_name = &agent.name;
 
-    // Column headers: one per review in the current report, chronological.
-    let agent_reviews = report.agent_reviews(agent_name);
+    // Columns: every review for this agent in this report and the previous
+    // reports shown alongside it, oldest report first, chronological within.
+    let chain = report.report_chain();
+    let mut report_groups: Vec<ReportGroup> = Vec::new();
+    let mut agent_reviews: Vec<&Review> = Vec::new();
+    for item in &chain {
+        let reviews = item.agent_reviews(agent_name);
+        if reviews.is_empty() {
+            continue;
+        }
+        report_groups.push(ReportGroup {
+            label:      item.label().to_string(),
+            span:       reviews.len(),
+            is_current: std::ptr::eq(*item, &report),
+        });
+        agent_reviews.extend(reviews);
+    }
+
     let review_headers: Vec<ReviewHeader> = agent_reviews.iter().map(|r| {
         let score_pct = r.effective_score() * 100.0;
         ReviewHeader {
@@ -322,14 +370,23 @@ pub async fn agent_page(
         }
     }).collect();
 
-    // Rows: one per criterion, cells in same review order.
+    // Rows: one per criterion, cells in the same review order. Indexed by
+    // review so a review that skipped a criterion leaves a gap rather than
+    // shifting later selections under the wrong header.
     let criterion_rows: Vec<AgentCriterionRow> = scorecard.criterion_order().iter().map(|crit_name| {
-        let entries = report.agent_criterion_selections(agent_name, crit_name);
-        let cells: Vec<AgentCriterionCell> = entries.iter().map(|entry| {
-            let crit = scorecard.criterion(crit_name);
-            let max_pts = crit.map(|c| c.max_points()).unwrap_or(0);
+        let crit = scorecard.criterion(crit_name);
+        let max_pts = crit.map(|c| c.max_points()).unwrap_or(0);
+        let cells: Vec<AgentCriterionCell> = agent_reviews.iter().map(|review| {
+            let Some(option) = review.selection(crit_name) else {
+                return AgentCriterionCell {
+                    option:      "—".to_string(),
+                    css_class:   "no-data".to_string(),
+                    has_comment: false,
+                    comment:     String::new(),
+                };
+            };
             let css_class = crit
-                .and_then(|c| c.option(entry.option))
+                .and_then(|c| c.option(option))
                 .map(|score| match score {
                     qams_core::CriterionScore::Autofail       => "opt-autofail",
                     qams_core::CriterionScore::NotApplicable  => "opt-na",
@@ -339,9 +396,9 @@ pub async fn agent_page(
                 .unwrap_or("")
                 .to_string();
 
-            let comment = entry.comment.unwrap_or("").to_string();
+            let comment = review.comment(crit_name).unwrap_or("").trim().to_string();
             AgentCriterionCell {
-                option:      entry.option.to_string(),
+                option:      option.to_string(),
                 css_class,
                 has_comment: !comment.is_empty(),
                 comment,
@@ -355,9 +412,11 @@ pub async fn agent_page(
         report_id:      id,
         report_label:   report.label().to_string(),
         agent_name:     agent_name.clone(),
+        report_groups,
         review_headers,
         criterion_rows,
         grades,
+        nav,
     })
 }
 
@@ -477,6 +536,55 @@ pub async fn load_report_with_history(state: &AppState, report_id: u64) -> Resul
     ), scorecard))
 }
 
+/// (id, name) of every agent with reviews in this report or the previous
+/// reports shown alongside it, in first-seen order (oldest report first) —
+/// the same order as the agent index rows and the Excel agent sheets.
+async fn chain_agent_links(state: &AppState, report: &Report) -> Result<Vec<(u64, String)>> {
+    let mut names: Vec<&str> = Vec::new();
+    for item in report.report_chain() {
+        for agent in item.agents() {
+            if !names.contains(&agent) {
+                names.push(agent);
+            }
+        }
+    }
+    let agents_db = db::list_agents(&state.db).await?;
+    Ok(names.iter()
+        .filter_map(|name| agents_db.iter().find(|a| a.name == *name))
+        .map(|a| (a.id, a.name.clone()))
+        .collect())
+}
+
+/// Previous/next links for `page`, following the Excel sheet order. The
+/// overview's "previous" is the reports list; the last agent has no "next".
+fn report_nav(report_id: u64, agents: &[(u64, String)], page: ReportPage) -> ReportNav {
+    let base = format!("/reports/{report_id}");
+    let mut pages: Vec<(ReportPage, NavLink)> = vec![
+        (ReportPage::Overview,   NavLink { href: base.clone(),               label: "Overview".into() }),
+        (ReportPage::Summary,    NavLink { href: format!("{base}/summary"),  label: "Summary".into() }),
+        (ReportPage::AgentIndex, NavLink { href: format!("{base}/agents"),   label: "Agent index".into() }),
+    ];
+    for (id, name) in agents {
+        pages.push((ReportPage::Agent(*id), NavLink { href: format!("{base}/agents/{id}"), label: name.clone() }));
+    }
+
+    // An agent page reached directly but not in the sequence (no reviews in
+    // these reports) still gets a way back to the index.
+    let Some(pos) = pages.iter().position(|(p, _)| *p == page) else {
+        let (_, index) = pages.swap_remove(2);
+        return ReportNav { prev: Some(index), next: None };
+    };
+
+    let mut links: Vec<Option<NavLink>> = pages.into_iter().map(|(_, link)| Some(link)).collect();
+    let prev = if pos == 0 {
+        Some(NavLink { href: "/reports".into(), label: "All reports".into() })
+    } else {
+        links[pos - 1].take()
+    };
+    let next = links.get_mut(pos + 1).and_then(Option::take);
+    ReportNav { prev, next }
+}
+
 /// Grades of the scorecard a report was generated from, lowest first.
 async fn report_grades(state: &AppState, report_id: u64) -> Result<Vec<GradeRow>> {
     let row = db::get_report(&state.db, report_id).await?;
@@ -591,17 +699,20 @@ fn build_report_workbook(
         }
     }
 
-    // One sheet per agent with reviews in this report
+    // One sheet per agent with reviews anywhere in the report, i.e. in this
+    // report or any previous report shown on the Summary and Agent Index.
     let mut used_names: HashSet<String> = ["Overview", "Summary", "Agent Index"]
         .iter().map(|s| s.to_lowercase()).collect();
-    for agent in report.agents() {
+    for agent in &agents {
         let sheet_name = unique_sheet_name(agent, &mut used_names);
         let sheet = workbook.add_worksheet();
         sheet.set_name(&sheet_name).map_err(xlsx_err)?;
-        let reviews = report.agent_reviews(agent);
-        let labels: Vec<String> = reviews.iter()
-            .map(|review| format!("{} ({})", review.date(), review.reviewer()))
-            .collect();
+        // Oldest report first, each report's reviews chronological.
+        let (reviews, labels): (Vec<&Review>, Vec<String>) = chain.iter()
+            .flat_map(|item| item.agent_reviews(agent).into_iter().map(move |review| {
+                (review, format!("{}: {} ({})", item.label(), review.date(), review.reviewer()))
+            }))
+            .unzip();
         write_paired_headers(sheet, "Criterion", &labels, "Selection", "Comment")?;
 
         let score_row = HEADER_ROWS;

@@ -40,20 +40,17 @@
 <div class="shell">
   <div class="page-header">
     <h1>{{ agent_name }}</h1>
-    <div style="display:flex;gap:8px">
-      <a href="/reports/{{ report_id }}/agents" class="btn btn-secondary">← Agent index</a>
-      <a href="/reports/{{ report_id }}/export" class="btn btn-primary" download>Export to Excel</a>
-    </div>
+    {% include "_report_nav.html" %}
   </div>
 
   <p style="color:var(--ink-soft);font-size:13px;margin-bottom:16px">
-    {{ report_label }} — all reviews in the current reporting period.
+    {{ report_label }} — every review from this report and the previous reports it includes.
     Click a cell to reveal the QA comment where one was left.
   </p>
 
   {% if review_headers.is_empty() %}
   <div class="empty-state">
-    <p>No reviews for {{ agent_name }} in this reporting period.</p>
+    <p>No reviews for {{ agent_name }} in this report.</p>
   </div>
   {% else %}
   {% include "_grade_legend.html" %}
@@ -63,7 +60,15 @@
       <table class="report-table">
         <thead>
           <tr>
-            <th class="col-label">Criterion</th>
+            <th class="col-label" rowspan="2" style="vertical-align:bottom">Criterion</th>
+            {% for group in report_groups %}
+            <th colspan="{{ group.span }}"{% if group.is_current %} style="border-bottom:2px solid var(--accent)"{% endif %}>
+              {{ group.label }}
+              {% if group.is_current %}<span style="font-size:11px;font-weight:500;color:var(--accent)"> · current</span>{% endif %}
+            </th>
+            {% endfor %}
+          </tr>
+          <tr>
             {% for header in review_headers %}
             <th>
               {{ header.date }}

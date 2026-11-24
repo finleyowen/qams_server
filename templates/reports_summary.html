@@ -28,11 +28,7 @@
 <div class="shell">
   <div class="page-header">
     <h1>Overall Summary</h1>
-    <div style="display:flex;gap:8px">
-      <a href="/reports/{{ report_id }}" class="btn btn-secondary">← Report</a>
-      <a href="/reports/{{ report_id }}/agents" class="btn btn-secondary">Agent index →</a>
-      <a href="/reports/{{ report_id }}/export" class="btn btn-primary" download>Export to Excel</a>
-    </div>
+    {% include "_report_nav.html" %}
   </div>
 
   <p style="color:var(--ink-soft);font-size:13px;margin-bottom:16px">
