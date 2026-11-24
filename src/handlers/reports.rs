@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use qams_core::{Report, Review, Scorecard};
 use crate::{db, error::{AppError, Result}, models::{grade_for, GradeRow, ReviewRow}, AppState};
-use rust_xlsxwriter::{Color, Format, Workbook, Worksheet};
+use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet};
 
 // ── Shared presentation types ─────────────────────────────────────────────────
 
@@ -599,22 +599,29 @@ fn build_report_workbook(
         let sheet = workbook.add_worksheet();
         sheet.set_name(&sheet_name).map_err(xlsx_err)?;
         let reviews = report.agent_reviews(agent);
-        write_string(sheet, 0, 0, "Criterion")?;
-        for (col, review) in reviews.iter().enumerate() {
-            write_string(sheet, 0, col as u16 + 1, format!("{} ({})", review.date(), review.reviewer()))?;
-        }
-        write_string(sheet, 1, 0, "Score")?;
-        for (col, review) in reviews.iter().enumerate() {
-            scores.write(sheet, 1, col as u16 + 1, review.effective_score())?;
+        let labels: Vec<String> = reviews.iter()
+            .map(|review| format!("{} ({})", review.date(), review.reviewer()))
+            .collect();
+        write_paired_headers(sheet, "Criterion", &labels, "Selection", "Comment")?;
+
+        let score_row = HEADER_ROWS;
+        write_string(sheet, score_row, 0, "Score")?;
+        for (r, review) in reviews.iter().enumerate() {
+            scores.write(sheet, score_row, pair_col(r), review.effective_score())?;
         }
         // Index by review rather than using `agent_criterion_selections`, so a
         // review that skipped a criterion leaves a gap instead of shifting
         // later selections into the wrong column.
-        for (row, criterion) in scorecard.criterion_order().iter().enumerate() {
-            write_string(sheet, row as u32 + 2, 0, criterion.as_str())?;
-            for (col, review) in reviews.iter().enumerate() {
+        for (i, criterion) in scorecard.criterion_order().iter().enumerate() {
+            let row = score_row + 1 + i as u32;
+            write_string(sheet, row, 0, criterion.as_str())?;
+            for (r, review) in reviews.iter().enumerate() {
+                let col = pair_col(r);
                 if let Some(option) = review.selection(criterion) {
-                    write_string(sheet, row as u32 + 2, col as u16 + 1, option)?;
+                    write_string(sheet, row, col, option)?;
+                }
+                if let Some(comment) = non_empty(review.comment(criterion)) {
+                    write_comment(sheet, row, col + 1, comment)?;
                 }
             }
         }
@@ -638,11 +645,12 @@ impl<'a> ScoreFormats<'a> {
     fn new(grades: &'a [GradeRow]) -> Self {
         let graded = grades.iter().map(|g| {
             Format::new()
+                .set_align(FormatAlign::Top)
                 .set_num_format(Self::NUM_FORMAT)
                 .set_background_color(hex_color(&g.bg_color))
                 .set_font_color(hex_color(&g.text_color))
         }).collect();
-        ScoreFormats { grades, graded, plain: Format::new().set_num_format(Self::NUM_FORMAT) }
+        ScoreFormats { grades, graded, plain: auto_text_format().set_num_format(Self::NUM_FORMAT) }
     }
 
     /// Writes a score given as a fraction (0.0–1.0), coloured by its grade.
@@ -691,12 +699,74 @@ fn sanitize_filename(value: &str) -> String {
     if cleaned.is_empty() { "report.xlsx".to_string() } else { cleaned }
 }
 
+/// Header rows above the data on agent sheets: the review labels, then
+/// "Selection" / "Comment" beneath each.
+const HEADER_ROWS: u32 = 2;
+
+/// First column of the `idx`th column pair on an agent sheet. Each review
+/// takes two columns, selection then comment, after the row-label column.
+fn pair_col(idx: usize) -> u16 {
+    1 + 2 * idx as u16
+}
+
+/// Writes the two header rows for a sheet with one column pair per label,
+/// and sizes the columns.
+fn write_paired_headers(
+    sheet: &mut Worksheet,
+    row_label: &str,
+    labels: &[String],
+    first: &str,
+    second: &str,
+) -> Result<()> {
+    let header = auto_text_format().set_bold().set_align(FormatAlign::Center);
+    let label  = auto_text_format().set_bold().set_align(FormatAlign::VerticalCenter);
+
+    sheet.merge_range(0, 0, 1, 0, row_label, &label).map_err(xlsx_err)?;
+    sheet.set_column_width(0, 22).map_err(xlsx_err)?;
+
+    for (i, text) in labels.iter().enumerate() {
+        let col = pair_col(i);
+        sheet.merge_range(0, col, 0, col + 1, text, &header).map_err(xlsx_err)?;
+        sheet.write_string_with_format(1, col, first, &header).map_err(xlsx_err)?;
+        sheet.write_string_with_format(1, col + 1, second, &header).map_err(xlsx_err)?;
+        sheet.set_column_width(col, 14).map_err(xlsx_err)?;
+        sheet.set_column_width(col + 1, 40).map_err(xlsx_err)?;
+    }
+
+    sheet.set_freeze_panes(HEADER_ROWS, 1).map_err(xlsx_err)?;
+    // Print landscape, all columns on one page width, repeating the headers.
+    sheet.set_landscape();
+    sheet.set_print_fit_to_pages(1, 0);
+    sheet.set_repeat_rows(0, HEADER_ROWS - 1).map_err(xlsx_err)?;
+    Ok(())
+}
+
+/// Writes a comment into a wrapped cell so long comments grow the row.
+fn write_comment(sheet: &mut Worksheet, row: u32, col: u16, comment: &str) -> Result<()> {
+    let format = auto_text_format().set_text_wrap();
+    sheet.write_string_with_format(row, col, comment, &format).map_err(xlsx_err)?;
+    Ok(())
+}
+
+fn non_empty(comment: Option<&str>) -> Option<&str> {
+    comment.map(str::trim).filter(|c| !c.is_empty())
+}
+
+/// Format for cells with no grade colours. The workbook's default font colour
+/// is the theme's dark text colour, which LibreOffice keeps black even when
+/// dark mode darkens the cell background. "Automatic" follows the background
+/// in LibreOffice and Excel alike, and is black on Excel's normal white sheet.
+/// Top-aligned so labels and scores line up with multi-line comment cells.
+fn auto_text_format() -> Format {
+    Format::new().set_font_color(Color::Automatic).set_align(FormatAlign::Top)
+}
+
 fn write_string(sheet: &mut Worksheet, row: u32, col: u16, value: impl Into<String>) -> Result<()> {
-    sheet.write_string(row, col, value).map_err(xlsx_err)?;
+    sheet.write_string_with_format(row, col, value, &auto_text_format()).map_err(xlsx_err)?;
     Ok(())
 }
 
 fn write_number(sheet: &mut Worksheet, row: u32, col: u16, value: f64) -> Result<()> {
-    sheet.write_number(row, col, value).map_err(xlsx_err)?;
+    sheet.write_number_with_format(row, col, value, &auto_text_format()).map_err(xlsx_err)?;
     Ok(())
 }
