@@ -29,7 +29,7 @@
       <tbody>
         {% for report in reports %}
         <tr>
-          <td><a href="/reports/{{ report.id }}">{{ report.label }}</a></td>
+          <td><a href="/reports/{{ report.id }}/summary">{{ report.label }}</a></td>
           <td>{{ report.start_date }} → {{ report.end_date }}</td>
           <td>{{ report.created_at.format("%d %b %Y") }}</td>
           <td style="text-align:right">

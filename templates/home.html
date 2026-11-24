@@ -114,7 +114,7 @@
       <tbody>
         {% for r in recent_reports %}
         <tr>
-          <td><a href="/reports/{{ r.id }}">{{ r.label }}</a></td>
+          <td><a href="/reports/{{ r.id }}/summary">{{ r.label }}</a></td>
           <td>{{ r.scorecard_name }}</td>
           <td class="muted">{{ r.start_date }} – {{ r.end_date }}</td>
           <td style="text-align:right">

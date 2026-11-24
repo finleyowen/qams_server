@@ -22,7 +22,7 @@ pub struct NavLink {
 }
 
 /// Previous/next links for a report page. Pages run in the same order as the
-/// Excel export's sheets: overview, summary, agent index, then each agent.
+/// Excel export's sheets: summary, agent index, then each agent.
 pub struct ReportNav {
     pub prev: Option<NavLink>,
     pub next: Option<NavLink>,
@@ -31,7 +31,6 @@ pub struct ReportNav {
 /// Which page of a report is being shown, for building its `ReportNav`.
 #[derive(PartialEq)]
 enum ReportPage {
-    Overview,
     Summary,
     AgentIndex,
     Agent(u64),
@@ -132,21 +131,6 @@ struct NewTemplate {
 }
 
 #[derive(Template)]
-#[template(path = "reports_show.html")]
-struct ShowTemplate {
-    report_id:            u64,
-    report_label:         String,
-    scorecard_id:         u64,
-    scorecard_name:       String,
-    start_date:           String,
-    end_date:             String,
-    review_count:         usize,
-    accumulation_display: String,
-    agent_links:          Vec<(u64, String)>,
-    nav:                  ReportNav,
-}
-
-#[derive(Template)]
 #[template(path = "reports_summary.html")]
 struct SummaryTemplate {
     report_id:     u64,
@@ -211,37 +195,10 @@ pub async fn new_form(State(state): State<AppState>) -> Result<impl IntoResponse
     render(NewTemplate { scorecards })
 }
 
-pub async fn show(
-    State(state): State<AppState>,
-    Path(id): Path<u64>,
-) -> Result<impl IntoResponse> {
-    let row         = db::get_report(&state.db, id).await?;
-    let scorecard   = db::get_scorecard(&state.db, row.scorecard_id).await?;
-    let review_rows = db::list_reviews_in_range(
-        &state.db, row.scorecard_id, row.start_date, row.end_date,
-    ).await?;
-
-    let accumulation_display = match row.accumulation_period {
-        Some(n) => format!("{} previous report{}", n, if n == 1 { "" } else { "s" }),
-        None    => "All available".to_string(),
-    };
-
-    let (report, _scorecard) = load_report_with_history(&state, id).await?;
-    let seen_agents = chain_agent_links(&state, &report).await?;
-    let nav = report_nav(id, &seen_agents, ReportPage::Overview);
-
-    render(ShowTemplate {
-        report_id:            id,
-        report_label:         row.label,
-        scorecard_id:         row.scorecard_id,
-        scorecard_name:       scorecard.name,
-        start_date:           row.start_date.to_string(),
-        end_date:             row.end_date.to_string(),
-        review_count:         review_rows.len(),
-        accumulation_display,
-        agent_links:          seen_agents,
-        nav,
-    })
+/// GET /reports/{id} — a report opens on its overall summary, the first page
+/// (and first Excel sheet) of a report.
+pub async fn show(Path(id): Path<u64>) -> impl IntoResponse {
+    axum::response::Redirect::to(&format!("/reports/{id}/summary"))
 }
 
 pub async fn summary(
@@ -420,7 +377,7 @@ pub async fn agent_page(
     })
 }
 
-/// GET /reports/{id}/export — the whole report (overview, overall summary,
+/// GET /reports/{id}/export — the whole report (overall summary,
 /// agent-report index and one sheet per agent) as a single Excel workbook.
 pub async fn export(
     State(state): State<AppState>,
@@ -428,10 +385,9 @@ pub async fn export(
 ) -> Result<impl IntoResponse> {
     let row                 = db::get_report(&state.db, id).await?;
     let (report, scorecard) = load_report_with_history(&state, id).await?;
-    let scorecard_name      = db::get_scorecard(&state.db, row.scorecard_id).await?.name;
     let grades              = db::list_grades(&state.db, row.scorecard_id).await?;
 
-    let workbook_bytes = build_report_workbook(&report, &scorecard, &scorecard_name, &grades)?;
+    let workbook_bytes = build_report_workbook(&report, &scorecard, &grades)?;
     let filename = sanitize_filename(&format!("{}-{}.xlsx", report.label().to_lowercase(), id));
 
     let mut response = Response::new(Body::from(workbook_bytes));
@@ -484,7 +440,7 @@ pub async fn generate(
         &state.db, form.scorecard_id, &label, start, end, accumulation_period,
     ).await?;
 
-    Ok(axum::response::Redirect::to(&format!("/reports/{id}")))
+    Ok(axum::response::Redirect::to(&format!("/reports/{id}/summary")))
 }
 
 // ── Core assembly ─────────────────────────────────────────────────────────────
@@ -556,11 +512,10 @@ async fn chain_agent_links(state: &AppState, report: &Report) -> Result<Vec<(u64
 }
 
 /// Previous/next links for `page`, following the Excel sheet order. The
-/// overview's "previous" is the reports list; the last agent has no "next".
+/// summary's "previous" is the reports list; the last agent has no "next".
 fn report_nav(report_id: u64, agents: &[(u64, String)], page: ReportPage) -> ReportNav {
     let base = format!("/reports/{report_id}");
     let mut pages: Vec<(ReportPage, NavLink)> = vec![
-        (ReportPage::Overview,   NavLink { href: base.clone(),               label: "Overview".into() }),
         (ReportPage::Summary,    NavLink { href: format!("{base}/summary"),  label: "Summary".into() }),
         (ReportPage::AgentIndex, NavLink { href: format!("{base}/agents"),   label: "Agent index".into() }),
     ];
@@ -571,7 +526,7 @@ fn report_nav(report_id: u64, agents: &[(u64, String)], page: ReportPage) -> Rep
     // An agent page reached directly but not in the sequence (no reviews in
     // these reports) still gets a way back to the index.
     let Some(pos) = pages.iter().position(|(p, _)| *p == page) else {
-        let (_, index) = pages.swap_remove(2);
+        let (_, index) = pages.swap_remove(1);
         return ReportNav { prev: Some(index), next: None };
     };
 
@@ -626,36 +581,10 @@ fn xlsx_err(e: rust_xlsxwriter::XlsxError) -> AppError {
 fn build_report_workbook(
     report: &Report,
     scorecard: &Scorecard,
-    scorecard_name: &str,
     grades: &[GradeRow],
 ) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
     let scores = ScoreFormats::new(grades);
-
-    // Overview
-    let overview = workbook.add_worksheet();
-    overview.set_name("Overview").map_err(xlsx_err)?;
-    write_string(overview, 0, 0, "Report")?;
-    write_string(overview, 0, 1, report.label())?;
-    write_string(overview, 1, 0, "Scorecard")?;
-    write_string(overview, 1, 1, scorecard_name)?;
-    write_string(overview, 2, 0, "Period")?;
-    write_string(overview, 2, 1, format!("{} → {}", report.start_date(), report.end_date()))?;
-    write_string(overview, 3, 0, "Reviews")?;
-    write_number(overview, 3, 1, report.reviews().len() as f64)?;
-    write_string(overview, 4, 0, "Agents")?;
-    write_number(overview, 4, 1, report.agents().len() as f64)?;
-
-    if !grades.is_empty() {
-        write_string(overview, 6, 0, "Grades")?;
-        write_string(overview, 6, 1, "Minimum %")?;
-        for (i, (grade, format)) in grades.iter().zip(&scores.graded).enumerate() {
-            let row = 7 + i as u32;
-            overview.write_string_with_format(row, 0, grade.name.as_str(), format).map_err(xlsx_err)?;
-            write_number(overview, row, 1, grade.min_score)?;
-        }
-    }
-    overview.set_column_width(0, 16).map_err(xlsx_err)?;
 
     // Overall summary: criteria × reports
     let chain = report.report_chain();
@@ -701,7 +630,7 @@ fn build_report_workbook(
 
     // One sheet per agent with reviews anywhere in the report, i.e. in this
     // report or any previous report shown on the Summary and Agent Index.
-    let mut used_names: HashSet<String> = ["Overview", "Summary", "Agent Index"]
+    let mut used_names: HashSet<String> = ["Summary", "Agent Index"]
         .iter().map(|s| s.to_lowercase()).collect();
     for agent in &agents {
         let sheet_name = unique_sheet_name(agent, &mut used_names);
@@ -874,10 +803,5 @@ fn auto_text_format() -> Format {
 
 fn write_string(sheet: &mut Worksheet, row: u32, col: u16, value: impl Into<String>) -> Result<()> {
     sheet.write_string_with_format(row, col, value, &auto_text_format()).map_err(xlsx_err)?;
-    Ok(())
-}
-
-fn write_number(sheet: &mut Worksheet, row: u32, col: u16, value: f64) -> Result<()> {
-    sheet.write_number_with_format(row, col, value, &auto_text_format()).map_err(xlsx_err)?;
     Ok(())
 }
