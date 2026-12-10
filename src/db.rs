@@ -129,6 +129,116 @@ pub async fn delete_unused_criterion_option(db: &MySqlPool, id: u64) -> Result<b
     Ok(result.rows_affected() > 0)
 }
 
+pub async fn get_criterion_option(db: &MySqlPool, id: u64) -> Result<CriterionOptionRow> {
+    sqlx::query_as!(
+        CriterionOptionRow,
+        r#"SELECT id, CONVERT(name USING utf8mb4) AS "name!: String", bg_color, text_color, created_at
+           FROM criterion_options WHERE id = ?"#,
+        id
+    ).fetch_optional(db).await?
+    .ok_or(AppError::NotFound)
+}
+
+/// One criterion that offers an option, with the score it gives it there.
+pub struct OptionUse {
+    pub scorecard_id:   u64,
+    pub scorecard_name: String,
+    pub criterion_name: String,
+    /// One of: "points", "na", "autofail"
+    pub score_type:     String,
+    pub points:         Option<u32>,
+}
+
+impl OptionUse {
+    /// e.g. "2 points", "Not applicable", "Autofail".
+    pub fn score_label(&self) -> String {
+        match (self.score_type.as_str(), self.points) {
+            ("na", _)       => "Not applicable".into(),
+            ("autofail", _) => "Autofail".into(),
+            (_, Some(1))    => "1 point".into(),
+            (_, p)          => format!("{} points", p.unwrap_or(0)),
+        }
+    }
+}
+
+/// Every criterion offering an option, by scorecard then criterion order.
+pub async fn list_option_uses(db: &MySqlPool, option_id: u64) -> Result<Vec<OptionUse>> {
+    let rows = sqlx::query!(
+        "SELECT sc.id AS scorecard_id, sc.name AS scorecard_name, c.name AS criterion_name,
+                s.score_type, s.points
+         FROM scored_criterion_options s
+         JOIN criteria c    ON c.id = s.criterion_id
+         JOIN scorecards sc ON sc.id = c.scorecard_id
+         WHERE s.option_id = ?
+         ORDER BY sc.name ASC, c.position ASC",
+        option_id
+    ).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|r| OptionUse {
+        scorecard_id:   r.scorecard_id,
+        scorecard_name: r.scorecard_name,
+        criterion_name: r.criterion_name,
+        score_type:     r.score_type,
+        points:         r.points,
+    }).collect())
+}
+
+/// Updates an option's name and colours. Review selections store options by
+/// name, so a rename also rewrites those selections, in the same transaction.
+/// Returns how many reviews were updated.
+pub async fn update_criterion_option(
+    db: &MySqlPool,
+    id: u64,
+    new_name: &str,
+    colors: Option<&OptionColors>,
+) -> Result<u64> {
+    let mut tx = db.begin().await?;
+
+    let old_name = sqlx::query!(
+        r#"SELECT CONVERT(name USING utf8mb4) AS "name!: String" FROM criterion_options WHERE id = ? FOR UPDATE"#,
+        id
+    ).fetch_optional(&mut *tx).await?
+    .ok_or(AppError::NotFound)?
+    .name;
+
+    let (bg, text) = match colors {
+        Some(c) => (Some(c.bg.as_str()), Some(c.text.as_str())),
+        None    => (None, None),
+    };
+    sqlx::query!(
+        "UPDATE criterion_options SET name = ?, bg_color = ?, text_color = ? WHERE id = ?",
+        new_name, bg, text, id
+    ).execute(&mut *tx).await?;
+
+    let mut reviews_updated = 0;
+    if old_name != new_name {
+        // Selections map criterion name → option name; rewrite matching values.
+        let reviews = sqlx::query!(
+            r#"SELECT id, selections AS "selections: sqlx::types::Json<serde_json::Value>" FROM reviews FOR UPDATE"#
+        ).fetch_all(&mut *tx).await?;
+        for review in reviews {
+            let mut selections = review.selections.0;
+            let Some(map) = selections.as_object_mut() else { continue };
+            let mut changed = false;
+            for value in map.values_mut() {
+                if value.as_str() == Some(old_name.as_str()) {
+                    *value = serde_json::Value::String(new_name.to_string());
+                    changed = true;
+                }
+            }
+            if changed {
+                sqlx::query!(
+                    "UPDATE reviews SET selections = ? WHERE id = ?",
+                    serde_json::to_string(&selections).unwrap_or_default(), review.id
+                ).execute(&mut *tx).await?;
+                reviews_updated += 1;
+            }
+        }
+    }
+
+    tx.commit().await?;
+    Ok(reviews_updated)
+}
+
 /// Sets an option's colours, or clears them with `None`.
 pub async fn update_criterion_option_colors(
     db: &MySqlPool,

@@ -7,10 +7,10 @@ use axum::{
 use serde::Deserialize;
 
 use crate::{
-    db::{self, CriterionOptionUsage},
+    db::{self, CriterionOptionUsage, OptionUse},
     error::{AppError, Result},
     handlers::scorecards::parse_hex_color,
-    models::OptionColors,
+    models::{CriterionOptionRow, OptionColors},
     AppState,
 };
 
@@ -20,6 +20,13 @@ use crate::{
 #[template(path = "options_list.html")]
 struct ListTemplate {
     options: Vec<CriterionOptionUsage>,
+}
+
+#[derive(Template)]
+#[template(path = "options_edit.html")]
+struct EditTemplate {
+    option: CriterionOptionRow,
+    uses:   Vec<OptionUse>,
 }
 
 fn render<T: Template>(t: T) -> Result<impl IntoResponse> {
@@ -59,7 +66,8 @@ pub async fn create(
 }
 
 #[derive(Deserialize)]
-pub struct ColorsForm {
+pub struct EditForm {
+    pub name:       String,
     /// Present (checkbox ticked) when the option should use its own colours.
     pub colored:    Option<String>,
     /// Absent when unticked (the pickers are disabled, so not submitted).
@@ -67,16 +75,33 @@ pub struct ColorsForm {
     pub text_color: Option<String>,
 }
 
-/// POST /options/{id}/colours — set or clear an option's colours.
-pub async fn update_colors(
+/// GET /options/{id}/edit
+pub async fn edit_form(
     State(state): State<AppState>,
     Path(id): Path<u64>,
-    Form(form): Form<ColorsForm>,
 ) -> Result<impl IntoResponse> {
-    let existing = db::list_criterion_options(&state.db).await?;
-    if !existing.iter().any(|o| o.option.id == id) {
-        return Err(AppError::NotFound);
+    let option = db::get_criterion_option(&state.db, id).await?;
+    let uses   = db::list_option_uses(&state.db, id).await?;
+    render(EditTemplate { option, uses })
+}
+
+/// POST /options/{id} — rename and/or recolour an option.
+pub async fn update(
+    State(state): State<AppState>,
+    Path(id): Path<u64>,
+    Form(form): Form<EditForm>,
+) -> Result<impl IntoResponse> {
+    db::get_criterion_option(&state.db, id).await?; // 404 if not found
+
+    let name = form.name.trim();
+    if name.is_empty() {
+        return Err(AppError::BadRequest("Option name cannot be empty".into()));
     }
+    let existing = db::list_criterion_options(&state.db).await?;
+    if existing.iter().any(|o| o.option.name == name && o.option.id != id) {
+        return Err(AppError::BadRequest(format!("An option named '{name}' already exists")));
+    }
+
     let colors = match form.colored {
         Some(_) => Some(OptionColors {
             bg:   parse_hex_color(form.bg_color.as_deref().unwrap_or(""), "Background colour")?,
@@ -84,7 +109,8 @@ pub async fn update_colors(
         }),
         None => None,
     };
-    db::update_criterion_option_colors(&state.db, id, colors.as_ref()).await?;
+
+    db::update_criterion_option(&state.db, id, name, colors.as_ref()).await?;
     Ok(axum::response::Redirect::to(&format!("/options#option-{id}")))
 }
 

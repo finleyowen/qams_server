@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+
+{% block title %} — Edit option {{ option.name }}{% endblock %}
+{% block nav_options %}class="active"{% endblock %}
+
+{% block head %}
+<style>
+.colour-row { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.colour-row .pick label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-mid); margin-bottom: 5px; }
+.colour-row input[type="color"] {
+  width: 56px; height: 36px; padding: 2px; cursor: pointer;
+  border: 1px solid var(--rule); border-radius: var(--radius); background: var(--white);
+}
+.colour-row input[type="color"]:disabled { opacity: .35; cursor: default; }
+.form-group label.toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 400; color: var(--ink); cursor: pointer; margin-bottom: 14px; }
+.preview { display: flex; align-items: center; gap: 10px; margin-top: 18px; font-size: 13px; color: var(--ink-soft); }
+.preview .option-chip { font-size: 14px; padding: 4px 14px; }
+.hint { font-size: 13px; color: var(--ink-soft); margin-top: 6px; }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="shell">
+  <div class="page-header">
+    <h1>Edit option</h1>
+    <a href="/options" class="btn btn-secondary">← All options</a>
+  </div>
+
+  <form method="post" action="/options/{{ option.id }}" id="option-form">
+    <div class="card">
+      <div class="card-body">
+        <div class="form-group">
+          <label for="name">Name</label>
+          <input type="text" id="name" name="name" class="form-control" style="max-width:320px"
+                 value="{{ option.name }}" required>
+          <p class="hint">Renaming also updates past reviews that selected this option, so their reports stay correct.</p>
+        </div>
+
+        <div class="form-group" style="margin-bottom:0">
+          <label>Colours</label>
+          <label class="toggle">
+            <input type="checkbox" name="colored" id="colored" {% if option.colors().is_some() %}checked{% endif %}>
+            Give this option its own colours
+          </label>
+          <div class="colour-row">
+            <div class="pick">
+              <label for="bg_color">Fill</label>
+              <input type="color" id="bg_color" name="bg_color"
+                     value="{{ option.bg_color.as_deref().unwrap_or("#e5e7eb") }}">
+            </div>
+            <div class="pick">
+              <label for="text_color">Text</label>
+              <input type="color" id="text_color" name="text_color"
+                     value="{{ option.text_color.as_deref().unwrap_or("#1a1a1a") }}">
+            </div>
+          </div>
+          <div class="preview">
+            Preview <span class="option-chip" id="preview">{{ option.name }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="form-actions" style="margin-top:0;margin-bottom:28px">
+      <a href="/options" class="btn btn-secondary">Cancel</a>
+      <button type="submit" class="btn btn-primary">Save changes</button>
+    </div>
+  </form>
+
+  <p class="card-title" style="margin-bottom:10px">Offered by</p>
+  {% if uses.is_empty() %}
+  <div class="card">
+    <div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+      <span style="color:var(--ink-soft);font-size:14px">No criterion offers this option, so it can be deleted.</span>
+      <form method="post" action="/options/{{ option.id }}/delete"
+            onsubmit="return confirm('Delete this option?')">
+        <button type="submit" class="btn btn-danger btn-sm">Delete option</button>
+      </form>
+    </div>
+  </div>
+  {% else %}
+  <div class="card">
+    <table class="table">
+      <thead>
+        <tr><th>Scorecard</th><th>Criterion</th><th>Score here</th></tr>
+      </thead>
+      <tbody>
+        {% for u in uses %}
+        <tr>
+          <td><a href="/scorecards/{{ u.scorecard_id }}">{{ u.scorecard_name }}</a></td>
+          <td>{{ u.criterion_name }}</td>
+          <td>{{ u.score_label() }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint">Scores are set per criterion, on each scorecard's edit page. To delete this option, remove it from these criteria first.</p>
+  {% endif %}
+</div>
+
+<script>
+// Live preview; the pickers are disabled (and not submitted) while unticked.
+(function () {
+  const form = document.getElementById('option-form');
+  const chip = document.getElementById('preview');
+  function sync() {
+    const on = form.elements.colored.checked;
+    form.elements.bg_color.disabled = !on;
+    form.elements.text_color.disabled = !on;
+    chip.style.background = on ? form.elements.bg_color.value : '';
+    chip.style.color      = on ? form.elements.text_color.value : '';
+    chip.textContent = form.elements.name.value.trim() || 'Option';
+  }
+  form.addEventListener('input', sync);
+  form.addEventListener('change', sync);
+  sync();
+})();
+</script>
+{% endblock %}
