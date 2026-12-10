@@ -213,7 +213,13 @@
           <input type="radio" name="crit_{{ criterion.uid }}" value="{{ opt.name }}"
                  data-crit="{{ criterion.name }}" onchange="recalc()">
           <span class="radio-dot"></span>
-          <span class="radio-label">{{ opt.name }}</span>
+          <span class="radio-label">
+            {% if let Some(c) = opt.colors %}
+            <span class="option-chip" style="background:{{ c.bg }};color:{{ c.text }}">{{ opt.name }}</span>
+            {% else %}
+            {{ opt.name }}
+            {% endif %}
+          </span>
           <span class="radio-meta">{{ opt.title }}</span>
         </label>
         {% endif %}

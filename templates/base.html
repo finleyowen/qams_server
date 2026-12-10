@@ -58,6 +58,12 @@ a:hover { color: var(--ink-mid); }
 /* Page header */
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
 .page-header h1 { font-size: 22px; font-weight: 700; }
+/* A criterion option shown with its own colours (if it has any). */
+.option-chip {
+  display: inline-block; padding: 2px 10px; border-radius: 999px;
+  font-family: var(--mono); font-size: 13px; font-weight: 600;
+  background: var(--surface); color: var(--ink); border: 1px solid rgba(0,0,0,.08);
+}
 .report-nav { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* Card */

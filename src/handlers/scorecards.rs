@@ -412,7 +412,7 @@ fn parse_and_validate_grades(grades_json: Option<&str>) -> Result<Vec<GradeInput
 }
 
 /// Accepts `#rrggbb` (as sent by `<input type="color">`) and normalises to lowercase.
-fn parse_hex_color(value: &str, field: &str) -> Result<String> {
+pub fn parse_hex_color(value: &str, field: &str) -> Result<String> {
     let v = value.trim();
     let valid = v.len() == 7
         && v.starts_with('#')

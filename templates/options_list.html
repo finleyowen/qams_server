@@ -3,6 +3,19 @@
 {% block title %} — Options{% endblock %}
 {% block nav_options %}class="active"{% endblock %}
 
+{% block head %}
+<style>
+.colour-form { display: flex; align-items: center; gap: 8px; }
+.colour-form label.toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-mid); cursor: pointer; }
+.colour-form input[type="color"] {
+  width: 36px; height: 28px; padding: 2px; cursor: pointer;
+  border: 1px solid var(--rule); border-radius: 4px; background: var(--white);
+}
+.colour-form input[type="color"]:disabled { opacity: .35; cursor: default; }
+.colour-form .pick { display: flex; flex-direction: column; align-items: center; font-size: 10px; color: var(--ink-soft); gap: 2px; }
+</style>
+{% endblock %}
+
 {% block body %}
 <div class="shell">
   <div class="page-header">
@@ -13,6 +26,7 @@
     Options are the choices a reviewer can select, like <code>YES</code> or <code>N/A</code>.
     Each criterion on a scorecard offers some of these options and gives each its own score,
     so the same option can be worth different amounts on different criteria.
+    An option's colours are used wherever it's shown: the review form, reviews, and reports (including the Excel export).
     Options are also created automatically when you type a new name into a scorecard.
   </p>
 
@@ -38,6 +52,7 @@
       <thead>
         <tr>
           <th>Option</th>
+          <th>Colours</th>
           <th>Offered by</th>
           <th>Scorecards</th>
           <th></th>
@@ -45,8 +60,30 @@
       </thead>
       <tbody>
         {% for o in options %}
-        <tr>
-          <td><code style="font-family:var(--mono);font-size:13px">{{ o.option.name }}</code></td>
+        <tr id="option-{{ o.option.id }}">
+          <td>
+            {% if let Some(c) = o.option.colors() %}
+            <span class="option-chip" style="background:{{ c.bg }};color:{{ c.text }}">{{ o.option.name }}</span>
+            {% else %}
+            <span class="option-chip">{{ o.option.name }}</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" action="/options/{{ o.option.id }}/colours" class="colour-form">
+              <label class="toggle">
+                <input type="checkbox" name="colored" {% if o.option.colors().is_some() %}checked{% endif %}> Coloured
+              </label>
+              <span class="pick">
+                <input type="color" name="bg_color" title="Background colour"
+                       value="{{ o.option.bg_color.as_deref().unwrap_or("#e5e7eb") }}">Fill
+              </span>
+              <span class="pick">
+                <input type="color" name="text_color" title="Text colour"
+                       value="{{ o.option.text_color.as_deref().unwrap_or("#1a1a1a") }}">Text
+              </span>
+              <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+            </form>
+          </td>
           <td>{{ o.criterion_count }} criteri{% if o.criterion_count == 1 %}on{% else %}a{% endif %}</td>
           <td style="color:var(--ink-mid)">{% if o.scorecards.is_empty() %}<span style="color:var(--ink-soft)">Unused</span>{% else %}{{ o.scorecards }}{% endif %}</td>
           <td style="text-align:right">
@@ -64,4 +101,21 @@
   </div>
   {% endif %}
 </div>
+<script>
+// Live-preview colours on the row's chip. The pickers are disabled while the
+// option is uncoloured, keeping their values for when it's ticked again.
+document.querySelectorAll('.colour-form').forEach(function (form) {
+  const chip = form.closest('tr').querySelector('.option-chip');
+  function sync() {
+    const on = form.elements.colored.checked;
+    form.elements.bg_color.disabled = !on;
+    form.elements.text_color.disabled = !on;
+    chip.style.background = on ? form.elements.bg_color.value : '';
+    chip.style.color      = on ? form.elements.text_color.value : '';
+  }
+  form.addEventListener('input', sync);
+  form.addEventListener('change', sync);
+  sync();
+});
+</script>
 {% endblock %}

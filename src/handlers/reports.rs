@@ -10,7 +10,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
 use qams_core::{Report, Review, Scorecard};
-use crate::{db, error::{AppError, Result}, models::{grade_for, GradeRow, ReviewRow}, AppState};
+use crate::{db, error::{AppError, Result}, models::{grade_for, GradeRow, OptionColors, ReviewRow}, AppState};
 use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet};
 
 // ── Shared presentation types ─────────────────────────────────────────────────
@@ -99,6 +99,8 @@ pub struct AgentCriterionCell {
     pub css_class:   String,
     pub has_comment: bool,
     pub comment:     String,
+    /// The selected option's own colours; when set they replace `css_class`.
+    pub colors:      Option<OptionColors>,
 }
 
 /// A row in the individual agent criterion table.
@@ -327,6 +329,8 @@ pub async fn agent_page(
         }
     }).collect();
 
+    let option_colors = db::option_colors(&state.db).await?;
+
     // Rows: one per criterion, cells in the same review order. Indexed by
     // review so a review that skipped a criterion leaves a gap rather than
     // shifting later selections under the wrong header.
@@ -340,6 +344,7 @@ pub async fn agent_page(
                     css_class:   "no-data".to_string(),
                     has_comment: false,
                     comment:     String::new(),
+                    colors:      None,
                 };
             };
             let css_class = crit
@@ -359,6 +364,7 @@ pub async fn agent_page(
                 css_class,
                 has_comment: !comment.is_empty(),
                 comment,
+                colors:      option_colors.get(option).cloned(),
             }
         }).collect();
 
@@ -386,8 +392,9 @@ pub async fn export(
     let row                 = db::get_report(&state.db, id).await?;
     let (report, scorecard) = load_report_with_history(&state, id).await?;
     let grades              = db::list_grades(&state.db, row.scorecard_id).await?;
+    let option_colors       = db::option_colors(&state.db).await?;
 
-    let workbook_bytes = build_report_workbook(&report, &scorecard, &grades)?;
+    let workbook_bytes = build_report_workbook(&report, &scorecard, &grades, &option_colors)?;
     let filename = sanitize_filename(&format!("{}-{}.xlsx", report.label().to_lowercase(), id));
 
     let mut response = Response::new(Body::from(workbook_bytes));
@@ -582,6 +589,7 @@ fn build_report_workbook(
     report: &Report,
     scorecard: &Scorecard,
     grades: &[GradeRow],
+    option_colors: &HashMap<String, OptionColors>,
 ) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
     let scores = ScoreFormats::new(grades);
@@ -658,7 +666,16 @@ fn build_report_workbook(
             for (r, review) in reviews.iter().enumerate() {
                 let col = pair_col(r);
                 if let Some(option) = review.selection(criterion) {
-                    write_string(sheet, row, col, option)?;
+                    match option_colors.get(option) {
+                        Some(colors) => {
+                            let format = Format::new()
+                                .set_align(FormatAlign::Top)
+                                .set_background_color(hex_color(&colors.bg))
+                                .set_font_color(hex_color(&colors.text));
+                            sheet.write_string_with_format(row, col, option, &format).map_err(xlsx_err)?;
+                        }
+                        None => write_string(sheet, row, col, option)?,
+                    }
                 }
                 if let Some(comment) = non_empty(review.comment(criterion)) {
                     write_comment(sheet, row, col + 1, comment)?;

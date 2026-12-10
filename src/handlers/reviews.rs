@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{db, error::{AppError, Result}, models::{AgentRow, ScoredCriterionOptionRow, CriterionRow as ModelCriterionRow, ReviewRow, ScorecardRow}, AppState};
+use crate::{db, error::{AppError, Result}, models::{AgentRow, OptionColors, ScoredCriterionOptionRow, CriterionRow as ModelCriterionRow, ReviewRow, ScorecardRow}, AppState};
 
 // ── Template types ─────────────────────────────────────────────────────────────
 
@@ -18,6 +18,8 @@ pub struct OptionCell {
     pub available: bool,
     pub css_class: String,
     pub title:     String,
+    /// The option's own colours, if it has any.
+    pub colors:    Option<OptionColors>,
 }
 
 /// One criterion row as seen by the template.
@@ -33,6 +35,8 @@ pub struct SelectionEntry {
     pub criterion: String,
     pub option:    String,
     pub comment:   String,
+    /// The selected option's own colours, if it has any.
+    pub colors:    Option<OptionColors>,
 }
 
 #[derive(Template)]
@@ -126,6 +130,7 @@ pub async fn form(
                     available: false,
                     css_class: String::new(),
                     title:     String::new(),
+                    colors:    None,
                 },
                 Some(opt) => {
                     let (css_class, title) = match opt.score_type.as_str() {
@@ -135,7 +140,13 @@ pub async fn form(
                                    => ("opt-full".into(),     "Full points".into()),
                         _          => ("opt-points".into(),   "Partial points".into()),
                     };
-                    OptionCell { name: col_name.clone(), available: true, css_class, title }
+                    OptionCell {
+                        name:      col_name.clone(),
+                        available: true,
+                        css_class,
+                        title,
+                        colors:    opt.colors(),
+                    }
                 }
             }
         }).collect();
@@ -171,6 +182,7 @@ pub async fn show(
     let review = db::get_review(&state.db, id).await?;
     let agent  = db::get_agent(&state.db, review.agent_id).await?;
     let criterion_rows = db::list_criteria(&state.db, review.scorecard_id).await?;
+    let option_colors  = db::option_colors(&state.db).await?;
 
     let score_display     = format!("{:.0}%", review.score * 100.0);
     let adj_score_display = review.adj_score
@@ -189,7 +201,8 @@ pub async fn show(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        SelectionEntry { criterion: crit.name.clone(), option, comment }
+        let colors = option_colors.get(&option).cloned();
+        SelectionEntry { criterion: crit.name.clone(), option, comment, colors }
     }).collect();
 
     render(ShowTemplate {

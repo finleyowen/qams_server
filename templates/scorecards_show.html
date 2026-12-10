@@ -132,7 +132,13 @@
         <tbody>
           {% for opt in criterion.options %}
           <tr>
-            <td><code style="font-family:var(--mono);font-size:13px">{{ opt.name }}</code></td>
+            <td>
+              {% if let Some(c) = opt.colors() %}
+              <span class="option-chip" style="background:{{ c.bg }};color:{{ c.text }}">{{ opt.name }}</span>
+              {% else %}
+              <span class="option-chip">{{ opt.name }}</span>
+              {% endif %}
+            </td>
             <td>{{ opt.score_type }}</td>
             <td>{% if let Some(p) = opt.points %}{{ p }}{% else %}—{% endif %}</td>
           </tr>

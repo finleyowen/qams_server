@@ -89,18 +89,25 @@ pub struct CriterionOptionUsage {
 
 pub async fn list_criterion_options(db: &MySqlPool) -> Result<Vec<CriterionOptionUsage>> {
     let rows = sqlx::query!(
-        r#"SELECT o.id, CONVERT(o.name USING utf8mb4) AS "name!: String", o.created_at,
+        r#"SELECT o.id, CONVERT(o.name USING utf8mb4) AS "name!: String",
+                  o.bg_color, o.text_color, o.created_at,
                   COUNT(s.id) AS "criterion_count!: i64",
                   GROUP_CONCAT(DISTINCT sc.name ORDER BY sc.name SEPARATOR ', ') AS scorecards
            FROM criterion_options o
            LEFT JOIN scored_criterion_options s ON s.option_id = o.id
            LEFT JOIN criteria c ON c.id = s.criterion_id
            LEFT JOIN scorecards sc ON sc.id = c.scorecard_id
-           GROUP BY o.id, o.name, o.created_at
+           GROUP BY o.id, o.name, o.bg_color, o.text_color, o.created_at
            ORDER BY o.name ASC"#
     ).fetch_all(db).await?;
     Ok(rows.into_iter().map(|r| CriterionOptionUsage {
-        option:          CriterionOptionRow { id: r.id, name: r.name, created_at: r.created_at },
+        option:          CriterionOptionRow {
+            id:         r.id,
+            name:       r.name,
+            bg_color:   r.bg_color,
+            text_color: r.text_color,
+            created_at: r.created_at,
+        },
         criterion_count: r.criterion_count as u64,
         scorecards:      r.scorecards.unwrap_or_default(),
     }).collect())
@@ -122,6 +129,36 @@ pub async fn delete_unused_criterion_option(db: &MySqlPool, id: u64) -> Result<b
     Ok(result.rows_affected() > 0)
 }
 
+/// Sets an option's colours, or clears them with `None`.
+pub async fn update_criterion_option_colors(
+    db: &MySqlPool,
+    id: u64,
+    colors: Option<&OptionColors>,
+) -> Result<()> {
+    let (bg, text) = match colors {
+        Some(c) => (Some(c.bg.as_str()), Some(c.text.as_str())),
+        None    => (None, None),
+    };
+    sqlx::query!(
+        "UPDATE criterion_options SET bg_color = ?, text_color = ? WHERE id = ?",
+        bg, text, id
+    ).execute(db).await?;
+    Ok(())
+}
+
+/// Colours of every coloured option, keyed by option name.
+pub async fn option_colors(db: &MySqlPool) -> Result<HashMap<String, OptionColors>> {
+    let rows = sqlx::query!(
+        r#"SELECT CONVERT(name USING utf8mb4) AS "name!: String",
+                  bg_color AS "bg_color!", text_color AS "text_color!"
+           FROM criterion_options
+           WHERE bg_color IS NOT NULL AND text_color IS NOT NULL"#
+    ).fetch_all(db).await?;
+    Ok(rows.into_iter()
+        .map(|r| (r.name, OptionColors { bg: r.bg_color, text: r.text_color }))
+        .collect())
+}
+
 /// The id of the option with this exact name, creating it if needed.
 pub async fn criterion_option_id(conn: &mut sqlx::MySqlConnection, name: &str) -> Result<u64> {
     // LAST_INSERT_ID(id) makes an existing row's id the reported insert id.
@@ -139,7 +176,7 @@ pub async fn list_scored_options(db: &MySqlPool, criterion_id: u64) -> Result<Ve
     Ok(sqlx::query_as!(
         ScoredCriterionOptionRow,
         r#"SELECT s.id, s.criterion_id, s.option_id, CONVERT(o.name USING utf8mb4) AS "name!",
-                s.position, s.score_type, s.points, s.created_at
+                s.position, s.score_type, s.points, o.bg_color, o.text_color, s.created_at
          FROM scored_criterion_options s
          JOIN criterion_options o ON o.id = s.option_id
          WHERE s.criterion_id = ? ORDER BY s.position ASC"#,
@@ -154,7 +191,7 @@ pub async fn list_scored_options_for_scorecard(
     Ok(sqlx::query_as!(
         ScoredCriterionOptionRow,
         r#"SELECT s.id, s.criterion_id, s.option_id, CONVERT(o.name USING utf8mb4) AS "name!",
-                s.position, s.score_type, s.points, s.created_at
+                s.position, s.score_type, s.points, o.bg_color, o.text_color, s.created_at
          FROM scored_criterion_options s
          JOIN criterion_options o ON o.id = s.option_id
          JOIN criteria c ON c.id = s.criterion_id

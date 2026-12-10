@@ -49,7 +49,13 @@
           {% for entry in selection_entries %}
           <tr>
             <td><code style="font-family:var(--mono);font-size:13px">{{ entry.criterion }}</code></td>
-            <td>{{ entry.option }}</td>
+            <td>
+              {% if let Some(c) = entry.colors %}
+              <span class="option-chip" style="background:{{ c.bg }};color:{{ c.text }}">{{ entry.option }}</span>
+              {% else %}
+              {{ entry.option }}
+              {% endif %}
+            </td>
             <td style="color:var(--ink-soft)">
               {% if entry.comment.is_empty() %}—{% else %}{{ entry.comment }}{% endif %}
             </td>

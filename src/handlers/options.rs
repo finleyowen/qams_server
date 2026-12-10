@@ -6,7 +6,13 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{db::{self, CriterionOptionUsage}, error::{AppError, Result}, AppState};
+use crate::{
+    db::{self, CriterionOptionUsage},
+    error::{AppError, Result},
+    handlers::scorecards::parse_hex_color,
+    models::OptionColors,
+    AppState,
+};
 
 // ── Templates ─────────────────────────────────────────────────────────────────
 
@@ -50,6 +56,36 @@ pub async fn create(
     }
     db::insert_criterion_option(&state.db, name).await?;
     Ok(axum::response::Redirect::to("/options"))
+}
+
+#[derive(Deserialize)]
+pub struct ColorsForm {
+    /// Present (checkbox ticked) when the option should use its own colours.
+    pub colored:    Option<String>,
+    /// Absent when unticked (the pickers are disabled, so not submitted).
+    pub bg_color:   Option<String>,
+    pub text_color: Option<String>,
+}
+
+/// POST /options/{id}/colours — set or clear an option's colours.
+pub async fn update_colors(
+    State(state): State<AppState>,
+    Path(id): Path<u64>,
+    Form(form): Form<ColorsForm>,
+) -> Result<impl IntoResponse> {
+    let existing = db::list_criterion_options(&state.db).await?;
+    if !existing.iter().any(|o| o.option.id == id) {
+        return Err(AppError::NotFound);
+    }
+    let colors = match form.colored {
+        Some(_) => Some(OptionColors {
+            bg:   parse_hex_color(form.bg_color.as_deref().unwrap_or(""), "Background colour")?,
+            text: parse_hex_color(form.text_color.as_deref().unwrap_or(""), "Text colour")?,
+        }),
+        None => None,
+    };
+    db::update_criterion_option_colors(&state.db, id, colors.as_ref()).await?;
+    Ok(axum::response::Redirect::to(&format!("/options#option-{id}")))
 }
 
 /// POST /options/{id}/delete — only options no criterion offers can be deleted.

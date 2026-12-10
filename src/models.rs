@@ -30,7 +30,23 @@ pub struct CriterionOptionRow {
     pub id:         u64,
     /// Unique and compared exactly; review selections refer to options by name.
     pub name:       String,
+    /// CSS hex colours; both set or both None (no colours of its own).
+    pub bg_color:   Option<String>,
+    pub text_color: Option<String>,
     pub created_at: NaiveDateTime,
+}
+
+impl CriterionOptionRow {
+    pub fn colors(&self) -> Option<OptionColors> {
+        Some(OptionColors { bg: self.bg_color.clone()?, text: self.text_color.clone()? })
+    }
+}
+
+/// A criterion option's display colours, as CSS hex strings.
+#[derive(Debug, Clone)]
+pub struct OptionColors {
+    pub bg:   String,
+    pub text: String,
 }
 
 /// A criterion option offered on a particular criterion, with the score it
@@ -48,7 +64,16 @@ pub struct ScoredCriterionOptionRow {
     pub score_type:   String,
     /// Only set when score_type = "points".
     pub points:       Option<u32>,
+    /// The option's colours (joined from `criterion_options`).
+    pub bg_color:     Option<String>,
+    pub text_color:   Option<String>,
     pub created_at:   NaiveDateTime,
+}
+
+impl ScoredCriterionOptionRow {
+    pub fn colors(&self) -> Option<OptionColors> {
+        Some(OptionColors { bg: self.bg_color.clone()?, text: self.text_color.clone()? })
+    }
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]

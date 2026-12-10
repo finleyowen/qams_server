@@ -81,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         // ── Criterion options ─────────────────────────────────────────────
         .route("/options",                 get(handlers::options::list)
                                           .post(handlers::options::create))
+        .route("/options/{id}/colours",    post(handlers::options::update_colors))
         .route("/options/{id}/delete",     post(handlers::options::delete))
 
         // ── Agents ────────────────────────────────────────────────────────
