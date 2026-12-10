@@ -7,7 +7,7 @@
 
 -- ── Scorecard ────────────────────────────────────────────────
 INSERT INTO scorecards (id, name, default_period_days) VALUES
-  (1, 'Voice QA v1', 7);
+  (1, 'My Scorecard 1', 7);
 
 -- ── Criteria ─────────────────────────────────────────────────
 INSERT INTO criteria (id, scorecard_id, name, position) VALUES
