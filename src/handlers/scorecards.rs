@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{db, error::{AppError, Result}, models::{CriterionOptionRow, GradeRow, ScorecardRow}, AppState};
+use crate::{db, error::{AppError, Result}, models::{GradeRow, ScoredCriterionOptionRow, ScorecardRow}, AppState};
 
 // ── Template types ────────────────────────────────────────────────────────────
 
@@ -24,7 +24,7 @@ pub struct CriterionWithOptions {
     pub id:       u64,
     pub name:     String,
     pub position: u32,
-    pub options:  Vec<CriterionOptionRow>,
+    pub options:  Vec<ScoredCriterionOptionRow>,
 }
 
 #[derive(Template)]
@@ -53,6 +53,8 @@ struct EditTemplate {
     existing_criteria_json: String,
     /// JSON array of grades for the JS builder. Script-safe, rendered with `|safe`.
     existing_grades_json:   String,
+    /// Names of all criterion options, suggested in the option name inputs.
+    option_names:           Vec<String>,
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -66,6 +68,13 @@ fn script_json<T: serde::Serialize>(value: &T) -> String {
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('&', "\\u0026")
+}
+
+async fn option_names(state: &AppState) -> Result<Vec<String>> {
+    Ok(db::list_criterion_options(&state.db).await?
+        .into_iter()
+        .map(|o| o.option.name)
+        .collect())
 }
 
 fn render<T: Template>(t: T) -> Result<impl IntoResponse> {
@@ -102,7 +111,7 @@ pub async fn show(
 
     let mut criteria: Vec<CriterionWithOptions> = Vec::new();
     for crit in criterion_rows {
-        let options = db::list_options(&state.db, crit.id).await?;
+        let options = db::list_scored_options(&state.db, crit.id).await?;
         criteria.push(CriterionWithOptions {
             id:       crit.id,
             name:     crit.name,
@@ -116,8 +125,9 @@ pub async fn show(
     render(ShowTemplate { scorecard, criteria, grades })
 }
 
-pub async fn new_form(State(_state): State<AppState>) -> Result<impl IntoResponse> {
+pub async fn new_form(State(state): State<AppState>) -> Result<impl IntoResponse> {
     render(EditTemplate {
+        option_names:           option_names(&state).await?,
         is_edit:                false,
         scorecard_id:           0,
         scorecard_name:         String::new(),
@@ -136,7 +146,7 @@ pub async fn edit_form(
 
     let mut criteria_json = Vec::new();
     for crit in &criterion_rows {
-        let options = db::list_options(&state.db, crit.id).await?;
+        let options = db::list_scored_options(&state.db, crit.id).await?;
         let options_json: Vec<serde_json::Value> = options.iter().map(|opt| {
             serde_json::json!({
                 "name":       opt.name,
@@ -161,6 +171,7 @@ pub async fn edit_form(
         .collect();
 
     render(EditTemplate {
+        option_names:           option_names(&state).await?,
         is_edit:                true,
         scorecard_id:           id,
         scorecard_name:         scorecard.name,
@@ -229,7 +240,8 @@ pub async fn update(
     sqlx::query!("UPDATE scorecards SET name = ?, default_period_days = ? WHERE id = ?", form.name, period_days, id)
         .execute(&mut *tx).await?;
 
-    // Replace all criteria+options atomically; CASCADE handles criterion_options.
+    // Replace all criteria atomically; CASCADE removes their scored options.
+    // Shared criterion options are kept (and reused by name) for other criteria.
     sqlx::query!("DELETE FROM criteria WHERE scorecard_id = ?", id)
         .execute(&mut *tx).await?;
 
@@ -240,11 +252,9 @@ pub async fn update(
         ).execute(&mut *tx).await?.last_insert_id();
 
         for (opt_pos, opt) in crit.options.iter().enumerate() {
-            sqlx::query!(
-                "INSERT INTO criterion_options (criterion_id, name, position, score_type, points)
-                 VALUES (?, ?, ?, ?, ?)",
-                criterion_id, opt.name, opt_pos as u32, opt.score_type, opt.points
-            ).execute(&mut *tx).await?;
+            db::insert_scored_option(
+                &mut tx, criterion_id, &opt.name, opt_pos as u32, &opt.score_type, opt.points,
+            ).await?;
         }
     }
 
@@ -416,8 +426,16 @@ fn parse_hex_color(value: &str, field: &str) -> Result<String> {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn parse_and_validate_criteria(criteria_json: &str) -> Result<Vec<CriterionInput>> {
-    let criteria: Vec<CriterionInput> = serde_json::from_str(criteria_json)
+    let mut criteria: Vec<CriterionInput> = serde_json::from_str(criteria_json)
         .map_err(|e| AppError::BadRequest(format!("Invalid criteria JSON: {e}")))?;
+
+    // Option names identify shared criterion options, so stray whitespace
+    // would otherwise create a near-duplicate option.
+    for crit in &mut criteria {
+        for opt in &mut crit.options {
+            opt.name = opt.name.trim().to_string();
+        }
+    }
 
     if criteria.is_empty() {
         return Err(AppError::BadRequest("Scorecard must have at least one criterion".into()));
@@ -427,7 +445,16 @@ fn parse_and_validate_criteria(criteria_json: &str) -> Result<Vec<CriterionInput
         if crit.name.trim().is_empty() {
             return Err(AppError::BadRequest("Criterion name cannot be empty".into()));
         }
+        let mut seen = std::collections::HashSet::new();
         for opt in &crit.options {
+            if opt.name.is_empty() {
+                return Err(AppError::BadRequest(format!("An option in '{}' has no name", crit.name)));
+            }
+            if !seen.insert(opt.name.as_str()) {
+                return Err(AppError::BadRequest(format!(
+                    "'{}' offers the option '{}' more than once", crit.name, opt.name
+                )));
+            }
             match opt.score_type.as_str() {
                 "points" => {
                     if opt.points.is_none() {
@@ -467,11 +494,9 @@ async fn insert_scorecard_with_criteria(
         ).execute(&mut *tx).await?.last_insert_id();
 
         for (opt_pos, opt) in crit.options.iter().enumerate() {
-            sqlx::query!(
-                "INSERT INTO criterion_options (criterion_id, name, position, score_type, points)
-                 VALUES (?, ?, ?, ?, ?)",
-                criterion_id, opt.name, opt_pos as u32, opt.score_type, opt.points
-            ).execute(&mut *tx).await?;
+            db::insert_scored_option(
+                &mut tx, criterion_id, &opt.name, opt_pos as u32, &opt.score_type, opt.points,
+            ).await?;
         }
     }
 

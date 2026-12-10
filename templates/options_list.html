@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+
+{% block title %} — Options{% endblock %}
+{% block nav_options %}class="active"{% endblock %}
+
+{% block body %}
+<div class="shell">
+  <div class="page-header">
+    <h1>Criterion options</h1>
+  </div>
+
+  <p style="color:var(--ink-soft);font-size:14px;margin-bottom:16px;max-width:680px">
+    Options are the choices a reviewer can select, like <code>YES</code> or <code>N/A</code>.
+    Each criterion on a scorecard offers some of these options and gives each its own score,
+    so the same option can be worth different amounts on different criteria.
+    Options are also created automatically when you type a new name into a scorecard.
+  </p>
+
+  <div class="card">
+    <div class="card-body">
+      <form method="post" action="/options" style="display:flex;gap:10px;align-items:flex-end">
+        <div class="form-group" style="margin:0;flex:1;max-width:320px">
+          <label for="name">New option</label>
+          <input type="text" id="name" name="name" class="form-control" placeholder="e.g. PARTIAL" required>
+        </div>
+        <button type="submit" class="btn btn-primary">+ Add option</button>
+      </form>
+    </div>
+  </div>
+
+  {% if options.is_empty() %}
+  <div class="empty-state">
+    <p>No options yet. Add one above, or create a scorecard.</p>
+  </div>
+  {% else %}
+  <div class="card">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Option</th>
+          <th>Offered by</th>
+          <th>Scorecards</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for o in options %}
+        <tr>
+          <td><code style="font-family:var(--mono);font-size:13px">{{ o.option.name }}</code></td>
+          <td>{{ o.criterion_count }} criteri{% if o.criterion_count == 1 %}on{% else %}a{% endif %}</td>
+          <td style="color:var(--ink-mid)">{% if o.scorecards.is_empty() %}<span style="color:var(--ink-soft)">Unused</span>{% else %}{{ o.scorecards }}{% endif %}</td>
+          <td style="text-align:right">
+            {% if o.criterion_count == 0 %}
+            <form method="post" action="/options/{{ o.option.id }}/delete" style="display:inline"
+                  onsubmit="return confirm('Delete this option?')">
+              <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

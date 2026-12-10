@@ -191,6 +191,11 @@
       + Add criterion
     </button>
 
+    <!-- Existing criterion options, suggested as option names are typed -->
+    <datalist id="criterion-options">
+      {% for name in option_names %}<option value="{{ name }}">{% endfor %}
+    </datalist>
+
     <!-- Hidden field carrying the serialised scorecard structure -->
     <input type="hidden" name="criteria_json" id="criteria-json">
     <input type="hidden" name="grades_json" id="grades-json">
@@ -260,7 +265,7 @@ function makeCriterionCard(crit, ci) {
       <thead>
         <tr>
           <th class="col-drag"></th>
-          <th class="col-name">Option name</th>
+          <th class="col-name">Option <span style="text-transform:none;letter-spacing:0;font-weight:400">— pick an existing one or type a new name</span></th>
           <th class="col-type">Score type</th>
           <th class="col-pts">Points</th>
           <th class="col-del"></th>
@@ -310,7 +315,7 @@ function makeOptionRow(opt, ci, oi) {
 
   tr.innerHTML = `
     <td><span class="drag-handle" title="Drag to reorder">⠿</span></td>
-    <td><input type="text" placeholder="e.g. YES" value="${esc(opt.name)}"
+    <td><input type="text" placeholder="e.g. YES" value="${esc(opt.name)}" list="criterion-options"
                oninput="criteria[${ci}].options[${oi}].name = this.value"></td>
     <td>
       <select onchange="onTypeChange(this, ${ci}, ${oi})">
@@ -452,12 +457,19 @@ document.getElementById('scorecard-form').addEventListener('submit', e => {
       alert('All criteria must have a name.');
       return;
     }
+    const optionNames = new Set();
     for (const opt of crit.options) {
       if (!opt.name.trim()) {
         e.preventDefault();
         alert(`All options in "${crit.name}" must have a name.`);
         return;
       }
+      if (optionNames.has(opt.name.trim())) {
+        e.preventDefault();
+        alert(`"${crit.name}" offers the option "${opt.name.trim()}" more than once.`);
+        return;
+      }
+      optionNames.add(opt.name.trim());
       if (opt.score_type === 'points' && (opt.points === null || opt.points === undefined)) {
         e.preventDefault();
         alert(`Option "${opt.name}" in "${crit.name}" needs a points value.`);

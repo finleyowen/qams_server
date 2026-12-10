@@ -76,43 +76,109 @@ pub async fn delete_criteria_for_scorecard(db: &MySqlPool, scorecard_id: u64) ->
 
 // ── Criterion options ─────────────────────────────────────────────────────────
 
-pub async fn list_options(db: &MySqlPool, criterion_id: u64) -> Result<Vec<CriterionOptionRow>> {
+/// A criterion option with how many criteria offer it.
+pub struct CriterionOptionUsage {
+    pub option:          CriterionOptionRow,
+    pub criterion_count: u64,
+    /// Names of the scorecards using it, comma-separated, alphabetical.
+    pub scorecards:      String,
+}
+
+// Option names use a binary collation (exact matching), which sqlx reads as
+// bytes; queries CONVERT them back to text.
+
+pub async fn list_criterion_options(db: &MySqlPool) -> Result<Vec<CriterionOptionUsage>> {
+    let rows = sqlx::query!(
+        r#"SELECT o.id, CONVERT(o.name USING utf8mb4) AS "name!: String", o.created_at,
+                  COUNT(s.id) AS "criterion_count!: i64",
+                  GROUP_CONCAT(DISTINCT sc.name ORDER BY sc.name SEPARATOR ', ') AS scorecards
+           FROM criterion_options o
+           LEFT JOIN scored_criterion_options s ON s.option_id = o.id
+           LEFT JOIN criteria c ON c.id = s.criterion_id
+           LEFT JOIN scorecards sc ON sc.id = c.scorecard_id
+           GROUP BY o.id, o.name, o.created_at
+           ORDER BY o.name ASC"#
+    ).fetch_all(db).await?;
+    Ok(rows.into_iter().map(|r| CriterionOptionUsage {
+        option:          CriterionOptionRow { id: r.id, name: r.name, created_at: r.created_at },
+        criterion_count: r.criterion_count as u64,
+        scorecards:      r.scorecards.unwrap_or_default(),
+    }).collect())
+}
+
+pub async fn insert_criterion_option(db: &MySqlPool, name: &str) -> Result<u64> {
+    let result = sqlx::query!("INSERT INTO criterion_options (name) VALUES (?)", name)
+        .execute(db).await?;
+    Ok(result.last_insert_id())
+}
+
+/// Deletes an option only if no criterion offers it; returns whether it did.
+pub async fn delete_unused_criterion_option(db: &MySqlPool, id: u64) -> Result<bool> {
+    let result = sqlx::query!(
+        "DELETE FROM criterion_options
+         WHERE id = ? AND NOT EXISTS (SELECT 1 FROM scored_criterion_options WHERE option_id = ?)",
+        id, id
+    ).execute(db).await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// The id of the option with this exact name, creating it if needed.
+pub async fn criterion_option_id(conn: &mut sqlx::MySqlConnection, name: &str) -> Result<u64> {
+    // LAST_INSERT_ID(id) makes an existing row's id the reported insert id.
+    let result = sqlx::query!(
+        "INSERT INTO criterion_options (name) VALUES (?)
+         ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)",
+        name
+    ).execute(conn).await?;
+    Ok(result.last_insert_id())
+}
+
+// ── Scored criterion options ──────────────────────────────────────────────────
+
+pub async fn list_scored_options(db: &MySqlPool, criterion_id: u64) -> Result<Vec<ScoredCriterionOptionRow>> {
     Ok(sqlx::query_as!(
-        CriterionOptionRow,
-        "SELECT id, criterion_id, name, position, score_type, points, created_at
-         FROM criterion_options WHERE criterion_id = ? ORDER BY position ASC",
+        ScoredCriterionOptionRow,
+        r#"SELECT s.id, s.criterion_id, s.option_id, CONVERT(o.name USING utf8mb4) AS "name!",
+                s.position, s.score_type, s.points, s.created_at
+         FROM scored_criterion_options s
+         JOIN criterion_options o ON o.id = s.option_id
+         WHERE s.criterion_id = ? ORDER BY s.position ASC"#,
         criterion_id
     ).fetch_all(db).await?)
 }
 
-pub async fn list_options_for_scorecard(
+pub async fn list_scored_options_for_scorecard(
     db: &MySqlPool,
     scorecard_id: u64,
-) -> Result<Vec<CriterionOptionRow>> {
+) -> Result<Vec<ScoredCriterionOptionRow>> {
     Ok(sqlx::query_as!(
-        CriterionOptionRow,
-        "SELECT co.id, co.criterion_id, co.name, co.position, co.score_type, co.points, co.created_at
-         FROM criterion_options co
-         JOIN criteria c ON c.id = co.criterion_id
+        ScoredCriterionOptionRow,
+        r#"SELECT s.id, s.criterion_id, s.option_id, CONVERT(o.name USING utf8mb4) AS "name!",
+                s.position, s.score_type, s.points, s.created_at
+         FROM scored_criterion_options s
+         JOIN criterion_options o ON o.id = s.option_id
+         JOIN criteria c ON c.id = s.criterion_id
          WHERE c.scorecard_id = ?
-         ORDER BY c.position ASC, co.position ASC",
+         ORDER BY c.position ASC, s.position ASC"#,
         scorecard_id
     ).fetch_all(db).await?)
 }
 
-pub async fn insert_option(
-    db: &MySqlPool,
+/// Adds `name` (creating the option if new) to a criterion with its score.
+pub async fn insert_scored_option(
+    conn: &mut sqlx::MySqlConnection,
     criterion_id: u64,
     name: &str,
     position: u32,
     score_type: &str,
     points: Option<u32>,
 ) -> Result<u64> {
+    let option_id = criterion_option_id(&mut *conn, name).await?;
     let result = sqlx::query!(
-        "INSERT INTO criterion_options (criterion_id, name, position, score_type, points)
+        "INSERT INTO scored_criterion_options (criterion_id, option_id, position, score_type, points)
          VALUES (?, ?, ?, ?, ?)",
-        criterion_id, name, position, score_type, points
-    ).execute(db).await?;
+        criterion_id, option_id, position, score_type, points
+    ).execute(conn).await?;
     Ok(result.last_insert_id())
 }
 
@@ -123,10 +189,10 @@ pub async fn insert_option(
 /// assembles the core type in memory.
 pub async fn load_scorecard_core(db: &MySqlPool, scorecard_id: u64) -> Result<Scorecard> {
     let criterion_rows = list_criteria(db, scorecard_id).await?;
-    let option_rows    = list_options_for_scorecard(db, scorecard_id).await?;
+    let option_rows    = list_scored_options_for_scorecard(db, scorecard_id).await?;
 
     // Group options by criterion_id.
-    let mut options_by_criterion: HashMap<u64, Vec<&CriterionOptionRow>> = HashMap::new();
+    let mut options_by_criterion: HashMap<u64, Vec<&ScoredCriterionOptionRow>> = HashMap::new();
     for opt in &option_rows {
         options_by_criterion.entry(opt.criterion_id).or_default().push(opt);
     }

@@ -78,6 +78,11 @@ pub fn router(state: AppState) -> Router {
         .route("/scorecards/{id}/grades/{grade_id}/delete",
                                            post(handlers::scorecards::delete_grade))
 
+        // ── Criterion options ─────────────────────────────────────────────
+        .route("/options",                 get(handlers::options::list)
+                                          .post(handlers::options::create))
+        .route("/options/{id}/delete",     post(handlers::options::delete))
+
         // ── Agents ────────────────────────────────────────────────────────
         .route("/agents",                  get(handlers::agents::list)
                                           .post(handlers::agents::create))

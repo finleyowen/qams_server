@@ -22,11 +22,25 @@ pub struct CriterionRow {
     pub created_at:   NaiveDateTime,
 }
 
-/// One selectable option on a criterion.
+/// A named choice (e.g. "YES", "N/A") that criteria can offer. Shared across
+/// criteria and scorecards; what it scores is set per criterion by a
+/// `ScoredCriterionOptionRow`.
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
 pub struct CriterionOptionRow {
+    pub id:         u64,
+    /// Unique and compared exactly; review selections refer to options by name.
+    pub name:       String,
+    pub created_at: NaiveDateTime,
+}
+
+/// A criterion option offered on a particular criterion, with the score it
+/// carries there.
+#[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
+pub struct ScoredCriterionOptionRow {
     pub id:           u64,
     pub criterion_id: u64,
+    pub option_id:    u64,
+    /// The option's name (joined from `criterion_options`).
     pub name:         String,
     /// 0-based display order within the criterion.
     pub position:     u32,

@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{db, error::{AppError, Result}, models::{AgentRow, CriterionOptionRow, CriterionRow as ModelCriterionRow, ReviewRow, ScorecardRow}, AppState};
+use crate::{db, error::{AppError, Result}, models::{AgentRow, ScoredCriterionOptionRow, CriterionRow as ModelCriterionRow, ReviewRow, ScorecardRow}, AppState};
 
 // ── Template types ─────────────────────────────────────────────────────────────
 
@@ -90,7 +90,7 @@ pub async fn form(
     let scorecard      = db::get_scorecard(&state.db, query.scorecard_id).await?;
     let agents         = db::list_agents(&state.db).await?;
     let criterion_rows = db::list_criteria(&state.db, query.scorecard_id).await?;
-    let option_rows    = db::list_options_for_scorecard(&state.db, query.scorecard_id).await?;
+    let option_rows    = db::list_scored_options_for_scorecard(&state.db, query.scorecard_id).await?;
 
     // Derive global option order (distinct names in position order).
     let mut option_order: Vec<String> = Vec::new();
@@ -248,7 +248,7 @@ pub async fn submit(
 
 fn build_criteria_js(
     criterion_rows: &[ModelCriterionRow],
-    by_crit: &std::collections::HashMap<u64, Vec<&CriterionOptionRow>>,
+    by_crit: &std::collections::HashMap<u64, Vec<&ScoredCriterionOptionRow>>,
 ) -> String {
     let items: Vec<String> = criterion_rows.iter().map(|crit| {
         let opts = by_crit.get(&crit.id).cloned().unwrap_or_default();
