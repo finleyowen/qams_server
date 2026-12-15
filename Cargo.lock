@@ -1171,7 +1171,7 @@ dependencies = [
 [[package]]
 name = "qams_core"
 version = "0.1.0"
-source = "git+https://github.com/finleyowen/qams_core#4e5b002498284e18af9d26df1eb87676bc3010ea"
+source = "git+https://github.com/finleyowen/qams_core#ccec05c46f9422a0d3140168e03a4380851707f5"
 
 [[package]]
 name = "qams_server"
