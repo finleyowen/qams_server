@@ -614,8 +614,8 @@ fn build_report_workbook(
     palette: Option<&Palette>,
 ) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
-    let scores = ScoreFormats::new(grades);
     let style = SheetStyle::new(palette);
+    let scores = ScoreFormats::new(grades, &style.cell);
 
     // Overall summary: criteria × reports
     let chain = report.report_chain();
@@ -623,6 +623,7 @@ fn build_report_workbook(
     summary.set_name("Overall Summary").map_err(xlsx_err)?;
     style.apply_tab(summary);
     let labels: Vec<&str> = chain.iter().map(|item| item.label()).collect();
+    style.border_table(summary, 1 + scorecard.criterion_order().len() as u32, 1 + chain.len() as u16)?;
     style.write_header_row(summary, "Criterion", &labels)?;
     for (row, criterion) in scorecard.criterion_order().iter().enumerate() {
         style.write_row_label(summary, row as u32 + 1, criterion)?;
@@ -646,6 +647,7 @@ fn build_report_workbook(
     let agent_index = workbook.add_worksheet();
     agent_index.set_name("Agent-Review Index").map_err(xlsx_err)?;
     style.apply_tab(agent_index);
+    style.border_table(agent_index, 1 + agents.len() as u32, 1 + chain.len() as u16)?;
     style.write_header_row(agent_index, "Agent", &labels)?;
     for (row, agent) in agents.iter().enumerate() {
         style.write_row_label(agent_index, row as u32 + 1, agent)?;
@@ -668,13 +670,20 @@ fn build_report_workbook(
         // Oldest report first, each report's reviews chronological.
         let (reviews, labels): (Vec<&Review>, Vec<String>) = chain.iter()
             .flat_map(|item| item.agent_reviews(agent).into_iter().map(move |review| {
-                (review, format!("{}: {} ({})", item.label(), review.date(), review.reviewer()))
+                (review, format!("{}: {}", item.label(), review.date()))
             }))
             .unzip();
+        style.border_table(
+            sheet,
+            HEADER_ROWS + 1 + scorecard.criterion_order().len() as u32,
+            pair_col(reviews.len()),
+        )?;
         write_paired_headers(sheet, &style, "Criterion", &labels, "Selection", "Comment")?;
 
         let score_row = HEADER_ROWS;
-        style.write_row_label(sheet, score_row, "Score")?;
+        // The score row needs no label: it's the only numeric row. Keep the
+        // cell styled as part of the header column.
+        sheet.write_blank(score_row, 0, &style.row_label).map_err(xlsx_err)?;
         for (r, review) in reviews.iter().enumerate() {
             scores.write(sheet, score_row, pair_col(r), review.effective_score())?;
         }
@@ -689,17 +698,16 @@ fn build_report_workbook(
                 if let Some(option) = review.selection(criterion) {
                     match option_colors.get(option) {
                         Some(colors) => {
-                            let format = Format::new()
-                                .set_align(FormatAlign::Top)
+                            let format = style.cell.clone()
                                 .set_background_color(hex_color(&colors.bg))
                                 .set_font_color(hex_color(&colors.text));
                             sheet.write_string_with_format(row, col, option, &format).map_err(xlsx_err)?;
                         }
-                        None => write_string(sheet, row, col, option)?,
+                        None => style.write_text(sheet, row, col, option)?,
                     }
                 }
                 if let Some(comment) = non_empty(review.comment(criterion)) {
-                    write_comment(sheet, row, col + 1, comment)?;
+                    style.write_comment(sheet, row, col + 1, comment)?;
                 }
             }
         }
@@ -720,15 +728,14 @@ impl<'a> ScoreFormats<'a> {
     /// Scores are written as 0–100 and displayed like the HTML report ("85%").
     const NUM_FORMAT: &'static str = "0\"%\"";
 
-    fn new(grades: &'a [GradeRow]) -> Self {
+    fn new(grades: &'a [GradeRow], cell: &Format) -> Self {
         let graded = grades.iter().map(|g| {
-            Format::new()
-                .set_align(FormatAlign::Top)
+            cell.clone()
                 .set_num_format(Self::NUM_FORMAT)
                 .set_background_color(hex_color(&g.bg_color))
                 .set_font_color(hex_color(&g.text_color))
         }).collect();
-        ScoreFormats { grades, graded, plain: auto_text_format().set_num_format(Self::NUM_FORMAT) }
+        ScoreFormats { grades, graded, plain: cell.clone().set_num_format(Self::NUM_FORMAT) }
     }
 
     /// Writes a score given as a fraction (0.0–1.0), coloured by its grade.
@@ -777,46 +784,90 @@ fn sanitize_filename(value: &str) -> String {
     if cleaned.is_empty() { "report.xlsx".to_string() } else { cleaned }
 }
 
-/// Header formats for every sheet, from the scorecard's report palette. With
-/// no palette, headers are bold with the automatic text colour.
+/// Cell formats for every sheet. Every cell is centred horizontally and
+/// vertically with a thin border; headers and the header column also take the
+/// scorecard's report palette, if it has one (otherwise they're just bold).
 struct SheetStyle {
-    /// Top header row: report or review labels.
+    /// Any other cell: data, blanks inside a table.
+    cell:       Format,
+    /// Comments: like `cell`, wrapped so long comments grow the row.
+    comment:    Format,
+    /// Top header row: report or review labels. Wraps, so long labels grow
+    /// the row instead of being cut off.
     header:     Format,
     /// Second header row on agent sheets ("Selection" / "Comment").
     sub_header: Format,
-    /// The row-label column's header ("Criterion" / "Agent").
+    /// The row-label column's header ("Criterion" / "Agent"). Wraps, as does
+    /// `row_label`, so long names grow the row instead of being cut off.
     label:      Format,
-    /// The row labels beneath it (criterion and agent names, "Score").
+    /// The row labels beneath it (criterion and agent names).
     row_label:  Format,
     tab:        Option<Color>,
 }
 
 impl SheetStyle {
     fn new(palette: Option<&Palette>) -> Self {
-        let base = || auto_text_format().set_bold();
+        // The workbook's default font colour is the theme's dark text colour,
+        // which LibreOffice keeps black even when dark mode darkens the cell
+        // background. "Automatic" follows the background in LibreOffice and
+        // Excel alike, and is black on Excel's normal white sheet.
+        let mut cell = Format::new()
+            .set_font_color(Color::Automatic)
+            .set_align(FormatAlign::Center)
+            .set_align(FormatAlign::VerticalCenter)
+            .set_border(FormatBorder::Thin);
+        if let Some(p) = palette {
+            cell = cell.set_border_color(hex_color(&p.border));
+        }
+        let bold = cell.clone().set_bold();
+        let comment = cell.clone().set_text_wrap();
+
         match palette {
             None => SheetStyle {
-                header:     base().set_align(FormatAlign::Center),
-                sub_header: base().set_align(FormatAlign::Center),
-                label:      base().set_align(FormatAlign::VerticalCenter),
-                row_label:  auto_text_format(),
+                header:     bold.clone().set_text_wrap(),
+                sub_header: bold.clone(),
+                label:      bold.set_text_wrap(),
+                row_label:  cell.clone().set_text_wrap(),
+                cell,
+                comment,
                 tab:        None,
             },
             Some(p) => {
-                let filled = |bg: &str, fg: &str| base()
+                let filled = |bg: &str, fg: &str| bold.clone()
                     .set_background_color(hex_color(bg))
-                    .set_font_color(hex_color(fg))
-                    .set_border(FormatBorder::Thin)
-                    .set_border_color(hex_color(&p.border));
+                    .set_font_color(hex_color(fg));
                 SheetStyle {
-                    header:     filled(&p.primary, &p.on_primary).set_align(FormatAlign::Center),
-                    sub_header: filled(&p.tint, &p.strong).set_align(FormatAlign::Center),
-                    label:      filled(&p.primary, &p.on_primary).set_align(FormatAlign::VerticalCenter),
-                    row_label:  filled(&p.column, &p.on_column).set_align(FormatAlign::Top),
+                    header:     filled(&p.primary, &p.on_primary).set_text_wrap(),
+                    sub_header: filled(&p.tint, &p.strong),
+                    label:      filled(&p.primary, &p.on_primary).set_text_wrap(),
+                    row_label:  filled(&p.column, &p.on_column).set_text_wrap(),
+                    cell,
+                    comment,
                     tab:        Some(hex_color(&p.primary)),
                 }
             }
         }
+    }
+
+    /// Lays bordered blank cells over a table's whole area (`rows` × `cols`
+    /// from A1), so its empty cells are bordered too. Written cells replace them.
+    fn border_table(&self, sheet: &mut Worksheet, rows: u32, cols: u16) -> Result<()> {
+        for row in 0..rows {
+            for col in 0..cols {
+                sheet.write_blank(row, col, &self.cell).map_err(xlsx_err)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_text(&self, sheet: &mut Worksheet, row: u32, col: u16, text: &str) -> Result<()> {
+        sheet.write_string_with_format(row, col, text, &self.cell).map_err(xlsx_err)?;
+        Ok(())
+    }
+
+    fn write_comment(&self, sheet: &mut Worksheet, row: u32, col: u16, comment: &str) -> Result<()> {
+        sheet.write_string_with_format(row, col, comment, &self.comment).map_err(xlsx_err)?;
+        Ok(())
     }
 
     fn apply_tab(&self, sheet: &mut Worksheet) {
@@ -833,13 +884,23 @@ impl SheetStyle {
 
     /// The single header row of the Overall Summary and Agent-Review Index.
     fn write_header_row(&self, sheet: &mut Worksheet, row_label: &str, labels: &[&str]) -> Result<()> {
+        sheet.set_column_width(0, FIRST_COLUMN_WIDTH).map_err(xlsx_err)?;
         sheet.write_string_with_format(0, 0, row_label, &self.label).map_err(xlsx_err)?;
         for (col, text) in labels.iter().enumerate() {
+            sheet.set_column_width(col as u16 + 1, REPORT_COLUMN_WIDTH).map_err(xlsx_err)?;
             sheet.write_string_with_format(0, col as u16 + 1, *text, &self.header).map_err(xlsx_err)?;
         }
         Ok(())
     }
 }
+
+/// Width of every sheet's first column (criterion and agent names), in
+/// Excel's character units.
+const FIRST_COLUMN_WIDTH: f64 = 22.0;
+
+/// Width of each report's column on the Overall Summary and Agent-Review
+/// Index: room for a long report label to wrap between words.
+const REPORT_COLUMN_WIDTH: f64 = 16.0;
 
 /// Header rows above the data on agent sheets: the review labels, then
 /// "Selection" / "Comment" beneath each.
@@ -864,7 +925,7 @@ fn write_paired_headers(
     let (header, sub_header, label) = (&style.header, &style.sub_header, &style.label);
 
     sheet.merge_range(0, 0, 1, 0, row_label, label).map_err(xlsx_err)?;
-    sheet.set_column_width(0, 22).map_err(xlsx_err)?;
+    sheet.set_column_width(0, FIRST_COLUMN_WIDTH).map_err(xlsx_err)?;
 
     for (i, text) in labels.iter().enumerate() {
         let col = pair_col(i);
@@ -883,27 +944,6 @@ fn write_paired_headers(
     Ok(())
 }
 
-/// Writes a comment into a wrapped cell so long comments grow the row.
-fn write_comment(sheet: &mut Worksheet, row: u32, col: u16, comment: &str) -> Result<()> {
-    let format = auto_text_format().set_text_wrap();
-    sheet.write_string_with_format(row, col, comment, &format).map_err(xlsx_err)?;
-    Ok(())
-}
-
 fn non_empty(comment: Option<&str>) -> Option<&str> {
     comment.map(str::trim).filter(|c| !c.is_empty())
-}
-
-/// Format for cells with no grade colours. The workbook's default font colour
-/// is the theme's dark text colour, which LibreOffice keeps black even when
-/// dark mode darkens the cell background. "Automatic" follows the background
-/// in LibreOffice and Excel alike, and is black on Excel's normal white sheet.
-/// Top-aligned so labels and scores line up with multi-line comment cells.
-fn auto_text_format() -> Format {
-    Format::new().set_font_color(Color::Automatic).set_align(FormatAlign::Top)
-}
-
-fn write_string(sheet: &mut Worksheet, row: u32, col: u16, value: impl Into<String>) -> Result<()> {
-    sheet.write_string_with_format(row, col, value, &auto_text_format()).map_err(xlsx_err)?;
-    Ok(())
 }
