@@ -8,6 +8,8 @@ pub struct ScorecardRow {
     pub name:                String,
     /// Default reporting period length in days. None means no default.
     pub default_period_days: Option<u32>,
+    /// Primary colour for reports (CSS hex); the palette is generated from it.
+    pub report_color:        Option<String>,
     pub created_at:          NaiveDateTime,
 }
 

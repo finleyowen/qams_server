@@ -58,6 +58,10 @@ a:hover { color: var(--ink-mid); }
 /* Page header */
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
 .page-header h1 { font-size: 22px; font-weight: 700; }
+/* The current report's column in report tables. */
+.report-table th.col-current { border-bottom: 2px solid var(--accent); }
+.report-table .current-label { font-size: 11px; font-weight: 500; color: var(--accent); }
+
 /* A criterion option shown with its own colours (if it has any). */
 .option-chip {
   display: inline-block; padding: 2px 10px; border-radius: 999px;

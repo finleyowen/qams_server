@@ -34,6 +34,7 @@
 .cell-option-colored { font-weight: 600; }
 .cell-option-colored .comment { color: inherit; opacity: .85; }
 </style>
+{% include "_report_palette.html" %}
 {% endblock %}
 
 {% block body %}
@@ -62,9 +63,9 @@
           <tr>
             <th class="col-label" rowspan="2" style="vertical-align:bottom">Criterion</th>
             {% for group in report_groups %}
-            <th colspan="{{ group.span }}"{% if group.is_current %} style="border-bottom:2px solid var(--accent)"{% endif %}>
+            <th colspan="{{ group.span }}"{% if group.is_current %} class="col-current"{% endif %}>
               {{ group.label }}
-              {% if group.is_current %}<span style="font-size:11px;font-weight:500;color:var(--accent)"> · current</span>{% endif %}
+              {% if group.is_current %}<span class="current-label"> · current</span>{% endif %}
             </th>
             {% endfor %}
           </tr>

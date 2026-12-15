@@ -95,6 +95,24 @@
 }
 .add-criterion-btn:hover { border-color: var(--accent); color: var(--accent); }
 
+/* Report colour */
+.form-group label.report-colour-toggle {
+  display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 400;
+  color: var(--ink); cursor: pointer; margin-bottom: 10px;
+}
+.report-colour-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.report-colour-row input[type="color"] {
+  width: 56px; height: 36px; padding: 2px; cursor: pointer;
+  border: 1px solid var(--rule); border-radius: var(--radius); background: var(--white);
+}
+.report-colour-row input[type="color"]:disabled { opacity: .35; cursor: default; }
+.palette-preview { display: flex; border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; font-size: 12px; }
+.palette-preview.off { opacity: .4; }
+.palette-preview .sample-head { padding: 6px 12px; font-weight: 600; }
+.palette-preview .sample-sub  { padding: 6px 12px; font-weight: 600; }
+.palette-preview .sample-cell { padding: 6px 12px; background: var(--white); color: var(--ink-mid); }
+.report-colour-hint { font-size: 13px; color: var(--ink-soft); margin-top: 8px; }
+
 /* Grades */
 .grades-table { width: 100%; border-collapse: collapse; }
 .grades-table th {
@@ -156,6 +174,19 @@
           <input type="number" id="default_period_days" name="default_period_days"
                  class="form-control" min="1" placeholder="e.g. 7"
                  style="max-width:160px" value="{{ default_period_days }}">
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label>Report colour</label>
+          <label class="report-colour-toggle">
+            <input type="checkbox" name="use_report_color" id="use_report_color" {% if has_report_color %}checked{% endif %}>
+            Use a custom colour for this scorecard's reports
+          </label>
+          <div class="report-colour-row">
+            <input type="color" name="report_color" id="report_color" value="{{ report_color }}" title="Primary colour">
+            <div class="palette-preview" id="palette-preview" aria-live="polite"></div>
+          </div>
+          <p class="report-colour-hint">Report headers, borders and accents use a palette generated from this colour,
+            in both the web report and the Excel export. Grade and option colours stay as they are.</p>
         </div>
       </div>
     </div>
@@ -489,6 +520,47 @@ document.getElementById('add-criterion-btn').addEventListener('click', addCriter
 function esc(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
 }
+
+// ── Report colour ────────────────────────────────────────────────────────────
+// The preview asks the server for the palette so it matches the reports exactly.
+(function () {
+  const toggle  = document.getElementById('use_report_color');
+  const picker  = document.getElementById('report_color');
+  const preview = document.getElementById('palette-preview');
+  let pending = 0;
+
+  async function update() {
+    picker.disabled = !toggle.checked;
+    preview.classList.toggle('off', !toggle.checked);
+    const request = ++pending;
+    let p;
+    try {
+      const res = await fetch('/palette?primary=' + encodeURIComponent(picker.value));
+      if (!res.ok) return;
+      p = await res.json();
+    } catch (_) { return; }
+    if (request !== pending) return; // a newer colour was picked meanwhile
+    preview.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'sample-head';
+    head.textContent = 'Week 2';
+    head.style.background = p.primary; head.style.color = p.on_primary;
+    const sub = document.createElement('div');
+    sub.className = 'sample-sub';
+    sub.textContent = 'Score';
+    sub.style.background = p.tint; sub.style.color = p.strong;
+    sub.style.borderLeft = '1px solid ' + p.border;
+    const cell = document.createElement('div');
+    cell.className = 'sample-cell';
+    cell.textContent = 'Greeting';
+    cell.style.borderLeft = '1px solid ' + p.border;
+    preview.append(head, sub, cell);
+  }
+
+  toggle.addEventListener('change', update);
+  picker.addEventListener('input', update);
+  update();
+})();
 
 // ── Init ─────────────────────────────────────────────────────────────────────
 render();

@@ -1,0 +1,17 @@
+{#- Report styling from the scorecard's report colour; nothing when it has none. -#}
+{% if let Some(p) = palette %}
+<style>
+:root { --accent: {{ p.strong }}; --accent-bg: {{ p.tint }}; }
+.btn-primary { background: {{ p.primary }}; border-color: {{ p.primary }}; color: {{ p.on_primary }}; }
+.btn-primary:hover { background: {{ p.strong }}; border-color: {{ p.strong }}; color: #ffffff; }
+.report-table th, .report-table td { border-color: {{ p.border }}; }
+.report-table th { background: {{ p.tint }}; color: {{ p.strong }}; }
+/* The top header row takes the primary colour itself. */
+.report-table thead tr:first-child th { background: {{ p.primary }}; color: {{ p.on_primary }}; }
+.report-table thead tr:first-child th.col-current { border-bottom: 3px solid {{ p.strong }}; }
+.report-table thead tr:first-child .current-label { color: inherit; opacity: .85; }
+/* The header column: row labels such as criterion and agent names. */
+.report-table tbody td.col-label { background: {{ p.column }}; color: {{ p.on_column }}; font-weight: 600; }
+.report-table tbody td.col-label a, .report-table tbody td.col-label code { color: inherit; }
+</style>
+{% endif %}

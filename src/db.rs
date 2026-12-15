@@ -9,14 +9,14 @@ use qams_core::{Criterion, CriterionScore, Scorecard};
 pub async fn list_scorecards(db: &MySqlPool) -> Result<Vec<ScorecardRow>> {
     Ok(sqlx::query_as!(
         ScorecardRow,
-        "SELECT id, name, default_period_days, created_at FROM scorecards ORDER BY created_at DESC"
+        "SELECT id, name, default_period_days, report_color, created_at FROM scorecards ORDER BY created_at DESC"
     ).fetch_all(db).await?)
 }
 
 pub async fn get_scorecard(db: &MySqlPool, id: u64) -> Result<ScorecardRow> {
     sqlx::query_as!(
         ScorecardRow,
-        "SELECT id, name, default_period_days, created_at FROM scorecards WHERE id = ?",
+        "SELECT id, name, default_period_days, report_color, created_at FROM scorecards WHERE id = ?",
         id
     ).fetch_optional(db).await?
     .ok_or(AppError::NotFound)

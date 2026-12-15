@@ -1,13 +1,13 @@
 #![allow(dead_code)]
 use askama::Template;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     response::{Html, IntoResponse},
-    Form,
+    Form, Json,
 };
 use serde::Deserialize;
 
-use crate::{db, error::{AppError, Result}, models::{GradeRow, ScoredCriterionOptionRow, ScorecardRow}, AppState};
+use crate::{db, error::{AppError, Result}, models::{GradeRow, ScoredCriterionOptionRow, ScorecardRow}, palette::Palette, AppState};
 
 // ── Template types ────────────────────────────────────────────────────────────
 
@@ -48,6 +48,10 @@ struct EditTemplate {
     scorecard_id:           u64,
     scorecard_name:         String,
     default_period_days:    String,
+    /// Whether the scorecard has its own report colour.
+    has_report_color:       bool,
+    /// The report colour, or a default for the picker when there is none.
+    report_color:           String,
     /// JSON array of criteria for the JS builder's `existingData`.
     /// Script-safe (see `script_json`); rendered with `|safe`.
     existing_criteria_json: String,
@@ -132,6 +136,8 @@ pub async fn new_form(State(state): State<AppState>) -> Result<impl IntoResponse
         scorecard_id:           0,
         scorecard_name:         String::new(),
         default_period_days:    String::new(),
+        has_report_color:       false,
+        report_color:           DEFAULT_REPORT_COLOR.to_string(),
         existing_criteria_json: "[]".to_string(),
         existing_grades_json:   "[]".to_string(),
     })
@@ -176,6 +182,8 @@ pub async fn edit_form(
         scorecard_id:           id,
         scorecard_name:         scorecard.name,
         default_period_days:    scorecard.default_period_days.map(|d| d.to_string()).unwrap_or_default(),
+        has_report_color:       scorecard.report_color.is_some(),
+        report_color:           scorecard.report_color.clone().unwrap_or_else(|| DEFAULT_REPORT_COLOR.to_string()),
         existing_criteria_json: script_json(&criteria_json),
         existing_grades_json:   script_json(&grades_json),
     })
@@ -190,6 +198,21 @@ pub struct ScorecardForm {
     /// Absent when a client doesn't send grades; treated as "no grades".
     pub grades_json:         Option<String>,
     pub default_period_days: Option<String>,
+    /// Present (checkbox ticked) when reports should use `report_color`.
+    pub use_report_color:    Option<String>,
+    /// Absent when unticked (the picker is disabled, so not submitted).
+    pub report_color:        Option<String>,
+}
+
+/// The picker's starting colour when a scorecard has no report colour (the
+/// site's own accent).
+const DEFAULT_REPORT_COLOR: &str = "#2563eb";
+
+fn parse_report_color(form: &ScorecardForm) -> Result<Option<String>> {
+    match form.use_report_color {
+        Some(_) => Ok(Some(parse_hex_color(form.report_color.as_deref().unwrap_or(""), "Report colour")?)),
+        None    => Ok(None),
+    }
 }
 
 fn parse_period_days(s: &Option<String>) -> Option<u32> {
@@ -218,7 +241,10 @@ pub async fn create(
     let criteria = parse_and_validate_criteria(&form.criteria_json)?;
     let grades = parse_and_validate_grades(form.grades_json.as_deref())?;
     let period_days = parse_period_days(&form.default_period_days);
-    let scorecard_id = insert_scorecard_with_criteria(&state, &form.name, period_days, &criteria, &grades).await?;
+    let report_color = parse_report_color(&form)?;
+    let scorecard_id = insert_scorecard_with_criteria(
+        &state, &form.name, period_days, report_color.as_deref(), &criteria, &grades,
+    ).await?;
     Ok(axum::response::Redirect::to(&format!("/scorecards/{scorecard_id}")))
 }
 
@@ -233,12 +259,15 @@ pub async fn update(
 
     let criteria = parse_and_validate_criteria(&form.criteria_json)?;
     let grades = parse_and_validate_grades(form.grades_json.as_deref())?;
+    let report_color = parse_report_color(&form)?;
 
     let mut tx = state.db.begin().await?;
 
     let period_days = parse_period_days(&form.default_period_days);
-    sqlx::query!("UPDATE scorecards SET name = ?, default_period_days = ? WHERE id = ?", form.name, period_days, id)
-        .execute(&mut *tx).await?;
+    sqlx::query!(
+        "UPDATE scorecards SET name = ?, default_period_days = ?, report_color = ? WHERE id = ?",
+        form.name, period_days, report_color, id
+    ).execute(&mut *tx).await?;
 
     // Replace all criteria atomically; CASCADE removes their scored options.
     // Shared criterion options are kept (and reused by name) for other criteria.
@@ -270,6 +299,21 @@ pub async fn update(
 
     tx.commit().await?;
     Ok(axum::response::Redirect::to(&format!("/scorecards/{id}")))
+}
+
+// ── Palette preview ───────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct PaletteQuery {
+    pub primary: String,
+}
+
+/// GET /palette?primary=%23rrggbb — the report palette for a colour, so the
+/// edit page can preview exactly what reports will use.
+pub async fn palette_preview(Query(q): Query<PaletteQuery>) -> Result<impl IntoResponse> {
+    Palette::from_hex(&q.primary.to_ascii_lowercase())
+        .map(Json)
+        .ok_or_else(|| AppError::BadRequest("primary must be a hex colour like #2563eb".into()))
 }
 
 // ── Delete ────────────────────────────────────────────────────────────────────
@@ -478,13 +522,15 @@ async fn insert_scorecard_with_criteria(
     state: &AppState,
     name: &str,
     default_period_days: Option<u32>,
+    report_color: Option<&str>,
     criteria: &[CriterionInput],
     grades: &[GradeInput],
 ) -> Result<u64> {
     let mut tx = state.db.begin().await?;
 
     let scorecard_id = sqlx::query!(
-        "INSERT INTO scorecards (name, default_period_days) VALUES (?, ?)", name, default_period_days
+        "INSERT INTO scorecards (name, default_period_days, report_color) VALUES (?, ?, ?)",
+        name, default_period_days, report_color
     ).execute(&mut *tx).await?.last_insert_id();
 
     for (crit_pos, crit) in criteria.iter().enumerate() {

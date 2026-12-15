@@ -10,8 +10,8 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
 use qams_core::{Report, Review, Scorecard};
-use crate::{db, error::{AppError, Result}, models::{grade_for, GradeRow, OptionColors, ReviewRow}, AppState};
-use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet};
+use crate::{db, error::{AppError, Result}, models::{grade_for, GradeRow, OptionColors, ReviewRow}, palette::Palette, AppState};
+use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksheet};
 
 // ── Shared presentation types ─────────────────────────────────────────────────
 
@@ -141,6 +141,8 @@ struct SummaryTemplate {
     rows:          Vec<SummaryRow>,
     grades:         Vec<GradeRow>,
     nav:                  ReportNav,
+    /// Styling from the scorecard's report colour, if it has one.
+    palette:              Option<Palette>,
 }
 
 #[derive(Template)]
@@ -152,6 +154,8 @@ struct AgentIndexTemplate {
     rows:          Vec<AgentIndexRow>,
     grades:         Vec<GradeRow>,
     nav:                  ReportNav,
+    /// Styling from the scorecard's report colour, if it has one.
+    palette:              Option<Palette>,
 }
 
 #[derive(Template)]
@@ -165,6 +169,8 @@ struct AgentPageTemplate {
     criterion_rows: Vec<AgentCriterionRow>,
     grades:         Vec<GradeRow>,
     nav:                  ReportNav,
+    /// Styling from the scorecard's report colour, if it has one.
+    palette:              Option<Palette>,
 }
 
 fn render<T: Template>(t: T) -> Result<impl IntoResponse> {
@@ -209,6 +215,7 @@ pub async fn summary(
 ) -> Result<impl IntoResponse> {
     let (report, scorecard) = load_report_with_history(&state, id).await?;
     let grades = report_grades(&state, id).await?;
+    let palette = report_palette(&state, id).await?;
     let nav = report_nav(id, &chain_agent_links(&state, &report).await?, ReportPage::Summary);
     let chain = report.report_chain();
 
@@ -234,6 +241,7 @@ pub async fn summary(
         rows,
         grades,
         nav,
+        palette,
     })
 }
 
@@ -243,6 +251,7 @@ pub async fn agent_index(
 ) -> Result<impl IntoResponse> {
     let (report, _scorecard) = load_report_with_history(&state, id).await?;
     let grades = report_grades(&state, id).await?;
+    let palette = report_palette(&state, id).await?;
     let nav = report_nav(id, &chain_agent_links(&state, &report).await?, ReportPage::AgentIndex);
     let chain = report.report_chain();
 
@@ -288,6 +297,7 @@ pub async fn agent_index(
         rows,
         grades,
         nav,
+        palette,
     })
 }
 
@@ -297,6 +307,7 @@ pub async fn agent_page(
 ) -> Result<impl IntoResponse> {
     let (report, scorecard) = load_report_with_history(&state, id).await?;
     let grades = report_grades(&state, id).await?;
+    let palette = report_palette(&state, id).await?;
     let nav = report_nav(id, &chain_agent_links(&state, &report).await?, ReportPage::Agent(agent_id));
     let agent = db::get_agent(&state.db, agent_id).await?;
     let agent_name = &agent.name;
@@ -380,6 +391,7 @@ pub async fn agent_page(
         criterion_rows,
         grades,
         nav,
+        palette,
     })
 }
 
@@ -394,7 +406,9 @@ pub async fn export(
     let grades              = db::list_grades(&state.db, row.scorecard_id).await?;
     let option_colors       = db::option_colors(&state.db).await?;
 
-    let workbook_bytes = build_report_workbook(&report, &scorecard, &grades, &option_colors)?;
+    let palette = Palette::for_scorecard(db::get_scorecard(&state.db, row.scorecard_id).await?.report_color.as_deref());
+
+    let workbook_bytes = build_report_workbook(&report, &scorecard, &grades, &option_colors, palette.as_ref())?;
     let filename = sanitize_filename(&format!("{}-{}.xlsx", report.label().to_lowercase(), id));
 
     let mut response = Response::new(Body::from(workbook_bytes));
@@ -547,6 +561,13 @@ fn report_nav(report_id: u64, agents: &[(u64, String)], page: ReportPage) -> Rep
     ReportNav { prev, next }
 }
 
+/// The palette from the report's scorecard colour, if it has one.
+async fn report_palette(state: &AppState, report_id: u64) -> Result<Option<Palette>> {
+    let row = db::get_report(&state.db, report_id).await?;
+    let scorecard = db::get_scorecard(&state.db, row.scorecard_id).await?;
+    Ok(Palette::for_scorecard(scorecard.report_color.as_deref()))
+}
+
 /// Grades of the scorecard a report was generated from, lowest first.
 async fn report_grades(state: &AppState, report_id: u64) -> Result<Vec<GradeRow>> {
     let row = db::get_report(&state.db, report_id).await?;
@@ -590,20 +611,21 @@ fn build_report_workbook(
     scorecard: &Scorecard,
     grades: &[GradeRow],
     option_colors: &HashMap<String, OptionColors>,
+    palette: Option<&Palette>,
 ) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
     let scores = ScoreFormats::new(grades);
+    let style = SheetStyle::new(palette);
 
     // Overall summary: criteria × reports
     let chain = report.report_chain();
     let summary = workbook.add_worksheet();
     summary.set_name("Overall Summary").map_err(xlsx_err)?;
-    write_string(summary, 0, 0, "Criterion")?;
-    for (col, item) in chain.iter().enumerate() {
-        write_string(summary, 0, col as u16 + 1, item.label())?;
-    }
+    style.apply_tab(summary);
+    let labels: Vec<&str> = chain.iter().map(|item| item.label()).collect();
+    style.write_header_row(summary, "Criterion", &labels)?;
     for (row, criterion) in scorecard.criterion_order().iter().enumerate() {
-        write_string(summary, row as u32 + 1, 0, criterion.as_str())?;
+        style.write_row_label(summary, row as u32 + 1, criterion)?;
         for (col, item) in chain.iter().enumerate() {
             if let Some(avg) = item.team_criterion_average(scorecard, criterion) {
                 scores.write(summary, row as u32 + 1, col as u16 + 1, avg)?;
@@ -623,12 +645,10 @@ fn build_report_workbook(
 
     let agent_index = workbook.add_worksheet();
     agent_index.set_name("Agent-Review Index").map_err(xlsx_err)?;
-    write_string(agent_index, 0, 0, "Agent")?;
-    for (col, item) in chain.iter().enumerate() {
-        write_string(agent_index, 0, col as u16 + 1, item.label())?;
-    }
+    style.apply_tab(agent_index);
+    style.write_header_row(agent_index, "Agent", &labels)?;
     for (row, agent) in agents.iter().enumerate() {
-        write_string(agent_index, row as u32 + 1, 0, *agent)?;
+        style.write_row_label(agent_index, row as u32 + 1, agent)?;
         for (col, item) in chain.iter().enumerate() {
             if let Some(avg) = item.agent_average_score(agent) {
                 scores.write(agent_index, row as u32 + 1, col as u16 + 1, avg)?;
@@ -644,16 +664,17 @@ fn build_report_workbook(
         let sheet_name = unique_sheet_name(agent, &mut used_names);
         let sheet = workbook.add_worksheet();
         sheet.set_name(&sheet_name).map_err(xlsx_err)?;
+        style.apply_tab(sheet);
         // Oldest report first, each report's reviews chronological.
         let (reviews, labels): (Vec<&Review>, Vec<String>) = chain.iter()
             .flat_map(|item| item.agent_reviews(agent).into_iter().map(move |review| {
                 (review, format!("{}: {} ({})", item.label(), review.date(), review.reviewer()))
             }))
             .unzip();
-        write_paired_headers(sheet, "Criterion", &labels, "Selection", "Comment")?;
+        write_paired_headers(sheet, &style, "Criterion", &labels, "Selection", "Comment")?;
 
         let score_row = HEADER_ROWS;
-        write_string(sheet, score_row, 0, "Score")?;
+        style.write_row_label(sheet, score_row, "Score")?;
         for (r, review) in reviews.iter().enumerate() {
             scores.write(sheet, score_row, pair_col(r), review.effective_score())?;
         }
@@ -662,7 +683,7 @@ fn build_report_workbook(
         // later selections into the wrong column.
         for (i, criterion) in scorecard.criterion_order().iter().enumerate() {
             let row = score_row + 1 + i as u32;
-            write_string(sheet, row, 0, criterion.as_str())?;
+            style.write_row_label(sheet, row, criterion)?;
             for (r, review) in reviews.iter().enumerate() {
                 let col = pair_col(r);
                 if let Some(option) = review.selection(criterion) {
@@ -756,6 +777,70 @@ fn sanitize_filename(value: &str) -> String {
     if cleaned.is_empty() { "report.xlsx".to_string() } else { cleaned }
 }
 
+/// Header formats for every sheet, from the scorecard's report palette. With
+/// no palette, headers are bold with the automatic text colour.
+struct SheetStyle {
+    /// Top header row: report or review labels.
+    header:     Format,
+    /// Second header row on agent sheets ("Selection" / "Comment").
+    sub_header: Format,
+    /// The row-label column's header ("Criterion" / "Agent").
+    label:      Format,
+    /// The row labels beneath it (criterion and agent names, "Score").
+    row_label:  Format,
+    tab:        Option<Color>,
+}
+
+impl SheetStyle {
+    fn new(palette: Option<&Palette>) -> Self {
+        let base = || auto_text_format().set_bold();
+        match palette {
+            None => SheetStyle {
+                header:     base().set_align(FormatAlign::Center),
+                sub_header: base().set_align(FormatAlign::Center),
+                label:      base().set_align(FormatAlign::VerticalCenter),
+                row_label:  auto_text_format(),
+                tab:        None,
+            },
+            Some(p) => {
+                let filled = |bg: &str, fg: &str| base()
+                    .set_background_color(hex_color(bg))
+                    .set_font_color(hex_color(fg))
+                    .set_border(FormatBorder::Thin)
+                    .set_border_color(hex_color(&p.border));
+                SheetStyle {
+                    header:     filled(&p.primary, &p.on_primary).set_align(FormatAlign::Center),
+                    sub_header: filled(&p.tint, &p.strong).set_align(FormatAlign::Center),
+                    label:      filled(&p.primary, &p.on_primary).set_align(FormatAlign::VerticalCenter),
+                    row_label:  filled(&p.column, &p.on_column).set_align(FormatAlign::Top),
+                    tab:        Some(hex_color(&p.primary)),
+                }
+            }
+        }
+    }
+
+    fn apply_tab(&self, sheet: &mut Worksheet) {
+        if let Some(color) = self.tab {
+            sheet.set_tab_color(color);
+        }
+    }
+
+    /// A row label in the header column (column A).
+    fn write_row_label(&self, sheet: &mut Worksheet, row: u32, text: &str) -> Result<()> {
+        sheet.write_string_with_format(row, 0, text, &self.row_label).map_err(xlsx_err)?;
+        Ok(())
+    }
+
+    /// The single header row of the Overall Summary and Agent-Review Index.
+    fn write_header_row(&self, sheet: &mut Worksheet, row_label: &str, labels: &[&str]) -> Result<()> {
+        sheet.write_string_with_format(0, 0, row_label, &self.label).map_err(xlsx_err)?;
+        for (col, text) in labels.iter().enumerate() {
+            sheet.write_string_with_format(0, col as u16 + 1, *text, &self.header).map_err(xlsx_err)?;
+        }
+        Ok(())
+    }
+}
+
 /// Header rows above the data on agent sheets: the review labels, then
 /// "Selection" / "Comment" beneath each.
 const HEADER_ROWS: u32 = 2;
@@ -770,22 +855,22 @@ fn pair_col(idx: usize) -> u16 {
 /// and sizes the columns.
 fn write_paired_headers(
     sheet: &mut Worksheet,
+    style: &SheetStyle,
     row_label: &str,
     labels: &[String],
     first: &str,
     second: &str,
 ) -> Result<()> {
-    let header = auto_text_format().set_bold().set_align(FormatAlign::Center);
-    let label  = auto_text_format().set_bold().set_align(FormatAlign::VerticalCenter);
+    let (header, sub_header, label) = (&style.header, &style.sub_header, &style.label);
 
-    sheet.merge_range(0, 0, 1, 0, row_label, &label).map_err(xlsx_err)?;
+    sheet.merge_range(0, 0, 1, 0, row_label, label).map_err(xlsx_err)?;
     sheet.set_column_width(0, 22).map_err(xlsx_err)?;
 
     for (i, text) in labels.iter().enumerate() {
         let col = pair_col(i);
-        sheet.merge_range(0, col, 0, col + 1, text, &header).map_err(xlsx_err)?;
-        sheet.write_string_with_format(1, col, first, &header).map_err(xlsx_err)?;
-        sheet.write_string_with_format(1, col + 1, second, &header).map_err(xlsx_err)?;
+        sheet.merge_range(0, col, 0, col + 1, text, header).map_err(xlsx_err)?;
+        sheet.write_string_with_format(1, col, first, sub_header).map_err(xlsx_err)?;
+        sheet.write_string_with_format(1, col + 1, second, sub_header).map_err(xlsx_err)?;
         sheet.set_column_width(col, 14).map_err(xlsx_err)?;
         sheet.set_column_width(col + 1, 40).map_err(xlsx_err)?;
     }

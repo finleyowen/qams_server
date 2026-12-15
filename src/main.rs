@@ -2,6 +2,7 @@ mod db;
 mod error;
 mod handlers;
 mod models;
+mod palette;
 
 use axum::{
     Router,
@@ -72,6 +73,7 @@ pub fn router(state: AppState) -> Router {
         .route("/scorecards/{id}/edit",    get(handlers::scorecards::edit_form)
                                           .post(handlers::scorecards::update))
         .route("/scorecards/{id}/delete",  post(handlers::scorecards::delete))
+        .route("/palette",                 get(handlers::scorecards::palette_preview))
         .route("/scorecards/{id}/grades",  post(handlers::scorecards::create_grade))
         .route("/scorecards/{id}/grades/{grade_id}",
                                            post(handlers::scorecards::update_grade))
