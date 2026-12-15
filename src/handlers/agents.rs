@@ -91,6 +91,14 @@ pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<u64>,
 ) -> Result<impl IntoResponse> {
+    let agent = db::get_agent(&state.db, id).await?;
+    let reviews = db::agent_review_count(&state.db, id).await?;
+    if reviews > 0 {
+        return Err(AppError::Conflict(format!(
+            "{} can't be removed because they have {} review{}. Agents who have been reviewed are kept so their reviews and reports stay intact.",
+            agent.name, reviews, if reviews == 1 { "" } else { "s" },
+        )));
+    }
     db::delete_agent(&state.db, id).await?;
     Ok(axum::response::Redirect::to("/agents"))
 }

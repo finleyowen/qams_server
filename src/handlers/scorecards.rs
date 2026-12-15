@@ -322,6 +322,17 @@ pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<u64>,
 ) -> Result<impl IntoResponse> {
+    let scorecard = db::get_scorecard(&state.db, id).await?;
+    let (reviews, reports) = db::scorecard_usage(&state.db, id).await?;
+    if reviews > 0 || reports > 0 {
+        let mut uses = Vec::new();
+        if reviews > 0 { uses.push(count_noun(reviews, "review")); }
+        if reports > 0 { uses.push(count_noun(reports, "report")); }
+        return Err(AppError::Conflict(format!(
+            "\"{}\" can't be deleted because it has {}. Scorecards that have been used are kept so their reviews and reports stay intact.",
+            scorecard.name, uses.join(" and "),
+        )));
+    }
     db::delete_scorecard(&state.db, id).await?;
     Ok(axum::response::Redirect::to("/scorecards"))
 }
@@ -468,6 +479,11 @@ pub fn parse_hex_color(value: &str, field: &str) -> Result<String> {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// "1 review", "8 reviews".
+fn count_noun(n: u64, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
 
 fn parse_and_validate_criteria(criteria_json: &str) -> Result<Vec<CriterionInput>> {
     let mut criteria: Vec<CriterionInput> = serde_json::from_str(criteria_json)

@@ -17,6 +17,11 @@ pub enum AppError {
     #[error("Bad request: {0}")]
     BadRequest(String),
 
+    /// The request conflicts with existing data, e.g. deleting a record that
+    /// others depend on. The message is shown to the user as-is.
+    #[error("{0}")]
+    Conflict(String),
+
     #[error("Internal error: {0}")]
     Internal(String),
 }
@@ -26,6 +31,7 @@ impl IntoResponse for AppError {
         let status = match &self {
             AppError::NotFound       => StatusCode::NOT_FOUND,
             AppError::BadRequest(_)  => StatusCode::BAD_REQUEST,
+            AppError::Conflict(_)    => StatusCode::CONFLICT,
             AppError::Db(_)
             | AppError::Internal(_)  => StatusCode::INTERNAL_SERVER_ERROR,
         };

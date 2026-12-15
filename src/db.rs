@@ -38,6 +38,25 @@ pub async fn update_scorecard_name(db: &MySqlPool, id: u64, name: &str, default_
     Ok(())
 }
 
+/// How many reviews and reports use a scorecard. Neither can be deleted in
+/// the app, so a scorecard with either is kept.
+pub async fn scorecard_usage(db: &MySqlPool, id: u64) -> Result<(u64, u64)> {
+    let row = sqlx::query!(
+        r#"SELECT (SELECT COUNT(*) FROM reviews WHERE scorecard_id = ?) AS "reviews!: i64",
+                  (SELECT COUNT(*) FROM reports WHERE scorecard_id = ?) AS "reports!: i64""#,
+        id, id
+    ).fetch_one(db).await?;
+    Ok((row.reviews as u64, row.reports as u64))
+}
+
+/// How many reviews an agent has.
+pub async fn agent_review_count(db: &MySqlPool, id: u64) -> Result<u64> {
+    let row = sqlx::query!(
+        r#"SELECT COUNT(*) AS "count!: i64" FROM reviews WHERE agent_id = ?"#, id
+    ).fetch_one(db).await?;
+    Ok(row.count as u64)
+}
+
 pub async fn delete_scorecard(db: &MySqlPool, id: u64) -> Result<()> {
     sqlx::query!("DELETE FROM scorecards WHERE id = ?", id)
         .execute(db).await?;
