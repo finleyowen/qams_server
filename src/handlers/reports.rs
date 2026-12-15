@@ -817,7 +817,7 @@ impl SheetStyle {
             .set_align(FormatAlign::VerticalCenter)
             .set_border(FormatBorder::Thin);
         if let Some(p) = palette {
-            cell = cell.set_border_color(hex_color(&p.border));
+            cell = cell.set_border_color(hex_color(&p.grid));
         }
         let bold = cell.clone().set_bold();
         let comment = cell.clone().set_text_wrap();

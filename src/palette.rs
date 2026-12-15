@@ -25,10 +25,16 @@ pub struct Palette {
     /// Text on `column`: `strong`, darkened until legible on it (or white or
     /// black where no shade of it is).
     pub on_column:  String,
+    /// Cell borders in the Excel export: the lightest shade of `strong` that
+    /// still shows against white, `tint` and `column` (unlike `border`, which
+    /// all but vanishes on those fills).
+    pub grid:       String,
 }
 
 /// Minimum contrast for normal-size text (WCAG AA).
 const TEXT_CONTRAST: f64 = 4.5;
+/// Minimum contrast for a thin border to stay visible against a cell fill.
+const GRID_CONTRAST: f64 = 1.8;
 const WHITE: Rgb = Rgb(255, 255, 255);
 const NEAR_BLACK: Rgb = Rgb(17, 24, 39);
 const BLACK: Rgb = Rgb(0, 0, 0);
@@ -74,6 +80,14 @@ impl Palette {
         }
         let on_column = legible_text(column, on_column);
 
+        // Start light and darken towards `strong` until the border shows on
+        // every fill it sits against.
+        let visible = |c: Rgb| [WHITE, tint, column].iter().all(|&f| contrast(c, f) >= GRID_CONTRAST);
+        let grid = (0..=7)
+            .map(|i| strong.mix(WHITE, 0.35 - 0.05 * i as f64))
+            .find(|&c| visible(c))
+            .unwrap_or(on_column);
+
         Some(Palette {
             primary:    primary.to_hex(),
             on_primary: on_primary.to_hex(),
@@ -82,6 +96,7 @@ impl Palette {
             border:     border.to_hex(),
             column:     column.to_hex(),
             on_column:  on_column.to_hex(),
+            grid:       grid.to_hex(),
         })
     }
 
@@ -176,6 +191,9 @@ mod tests {
             assert!(contrast(rgb(&p.strong), WHITE) >= TEXT_CONTRAST, "{hex}: strong on white");
             assert!(contrast(rgb(&p.strong), rgb(&p.tint)) >= TEXT_CONTRAST, "{hex}: strong on tint");
             assert!(contrast(rgb(&p.on_column), rgb(&p.column)) >= TEXT_CONTRAST, "{hex}: on_column");
+            for (fill, name) in [(WHITE.to_hex(), "white"), (p.tint.clone(), "tint"), (p.column.clone(), "column")] {
+                assert!(contrast(rgb(&p.grid), rgb(&fill)) >= GRID_CONTRAST, "{hex}: grid on {name}");
+            }
         }
     }
 
